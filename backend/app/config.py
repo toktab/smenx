@@ -1,0 +1,55 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore")
+
+    elevenlabs_api_key: str = ""
+    elevenlabs_stt_model: str = "scribe_v3"
+    elevenlabs_base_url: str = "https://api.elevenlabs.io"
+    stt_language: str = "ka"
+    stt_diarize: bool = True
+    database_url: str = "mysql+pymysql://scribe:password@localhost:3306/kartuli_scribe?charset=utf8mb4"
+    storage_dir: str = "../storage/audio"
+    max_upload_mb: int = 500
+    max_recording_minutes: int = 120
+    uncertain_logprob_threshold: float = -1.0
+    cors_origins: str = "http://localhost:5173"
+    stt_rate_usd_per_hour: float = 0.22
+    stt_timeout_seconds: float = 900.0
+
+    # Second AI (checker + translation): Google Gemini
+    gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com"
+    ai_model: str = ""  # empty = newest stable Gemini Flash model the key can use
+    ai_timeout_seconds: float = 180.0
+
+    @property
+    def storage_path(self) -> Path:
+        p = Path(self.storage_dir)
+        if not p.is_absolute():
+            p = (BACKEND_DIR / p).resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def cors_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def gemini_key_set(self) -> bool:
+        return bool(self.gemini_api_key) and self.gemini_api_key != "your_key_here"
+
+    @property
+    def api_key_set(self) -> bool:
+        return bool(self.elevenlabs_api_key) and self.elevenlabs_api_key != "your_key_here"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
