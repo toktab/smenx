@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
+
+from . import errors
+from .config import get_settings
+from .db import get_db
+from .models import AppSetting, Recording, Transcript
+from .routers import ai as ai_router, recordings, transcripts
+from .services.audio import find_ffprobe
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("app")
+
+DEFAULT_SETTINGS = {
+    "theme": "dark",
+    "language": "ka",
+    "playback_rate": 1.0,
+    "font_size": 20,
+    "show_uncertain": True,
+    "pause_while_editing": True,
+    "uncertain_threshold": None,  # None -> use .env value
+    "stt_model": None,
+    "ai_model": None,
+}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        recordings.recover_stuck_jobs()
+        recordings.purge_old_deleted()
+    except Exception as e:  # DB may not be ready yet; /health will say so
+        log.warning("Startup maintenance skipped: %s", e)
+    yield
+
+
+app = FastAPI(title="SmenX API", version="1.0.0", lifespan=lifespan)
+errors.install(app)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_settings().cors_list,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["Content-Disposition", "Content-Range", "Accept-Ranges"],
+)
+
+api = APIRouter(prefix="/api")
+api.include_router(recordings.router)
+api.include_router(transcripts.router)
+api.include_router(ai_router.router)
+
+
+@api.get("/health")
+def health(db: Session = Depends(get_db)):
+    s = get_settings()
+    db_status = "ok"
+    try:
+        db.execute(text("SELECT 1"))
+        db.execute(text("SELECT 1 FROM recordings LIMIT 1"))
+    except Exception as e:
+        msg = str(e).lower()
+        db_status = "no_tables" if "recordings" in msg and ("exist" in msg or "no such" in msg) else "error"
+    return {
+        "db": db_status,
+        "elevenlabs_key": "set" if s.api_key_set else "missing",
+        "gemini_key": "set" if s.gemini_key_set else "missing",
+        "ffprobe": "found" if find_ffprobe() else "missing",
+        "model": s.elevenlabs_stt_model,
+        "max_upload_mb": s.max_upload_mb,
+        "max_recording_minutes": s.max_recording_minutes,
+    }
+
+
+@api.get("/settings")
+def get_app_settings(db: Session = Depends(get_db)):
+    s = get_settings()
+    out = dict(DEFAULT_SETTINGS)
+    for row in db.scalars(select(AppSetting)):
+        out[row.setting_key] = row.setting_value
+    if out.get("uncertain_threshold") is None:
+        out["uncertain_threshold"] = s.uncertain_logprob_threshold
+    total = db.scalar(select(func.coalesce(func.sum(Transcript.cost_usd_estimate), 0)))
+    hours = db.scalar(select(func.coalesce(func.sum(Transcript.audio_duration_ms), 0))) or 0
+    out["_stats"] = {
+        "total_cost_usd": float(total or Decimal(0)),
+        "total_audio_hours": round(int(hours) / 3_600_000, 3),
+        "recordings": db.scalar(select(func.count()).select_from(Recording).where(Recording.deleted_at.is_(None))),
+        "model": s.elevenlabs_stt_model,
+        "max_upload_mb": s.max_upload_mb,
+        "max_recording_minutes": s.max_recording_minutes,
+    }
+    return out
+
+
+@api.put("/settings")
+def put_app_settings(body: dict, db: Session = Depends(get_db)):
+    for k, v in body.items():
+        if k not in DEFAULT_SETTINGS:
+            continue
+        row = db.get(AppSetting, k)
+        if row is None:
+            db.add(AppSetting(setting_key=k, setting_value=v))
+        else:
+            row.setting_value = v
+    db.commit()
+    return get_app_settings(db)
+
+
+app.include_router(api)
