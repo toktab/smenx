@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Download, Languages, FileAudio, Mic, MoreHorizontal, RefreshCw } from "lucide-react";
+import { AlertTriangle, Bot, Download, Languages, FileAudio, Mic, MoreHorizontal, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { audioUrl, downloadUrl } from "../api/client";
@@ -9,10 +9,11 @@ import { PlayerBar } from "../components/PlayerBar";
 import { Popover } from "../components/Popover";
 import { StatusChip } from "../components/RecordingRow";
 import { toast, useAnnouncer } from "../components/Toasts";
-import { SaveIndicator, Toolbar } from "../components/Toolbar";
+import { SaveIndicator, Sep, Toolbar } from "../components/Toolbar";
 import { TranscribingState } from "../components/TranscribingState";
 import { TranslationPanel } from "../components/TranslationPanel";
-import { VerifyBar } from "../components/VerifyPanel";
+import { AnswerPanel } from "../components/AnswerPanel";
+import { VerifyButton, VerifyStrip } from "../components/VerifyPanel";
 import { beginEdit, TranscriptView, useSearch, type TranscriptViewHandle } from "../components/TranscriptView";
 import { useT } from "../i18n";
 import { formatDate, formatTime } from "../lib/format";
@@ -30,9 +31,14 @@ function EditableTitle({ id, title }: { id: string; title: string }) {
     if (x && x !== title) rename.mutate({ id, title: x }, { onError: (e) => toast.error(e.message) });
     else setV(title);
   };
+  // inline-grid + invisible mirror: the input is as wide as its text, so buttons can sit right after the name
   return (
+    <span className="-mx-1 inline-grid min-w-0 max-w-full">
+      <span aria-hidden className="invisible col-start-1 row-start-1 overflow-hidden whitespace-pre px-1 text-2xl font-semibold tracking-tight">
+        {v || " "}
+      </span>
     <input
-      className="w-full min-w-0 truncate rounded-lg bg-transparent px-1 -mx-1 text-2xl font-semibold tracking-tight outline-none transition-colors hover:bg-surface-2 focus:bg-surface-2"
+      className="col-start-1 row-start-1 w-full min-w-0 truncate rounded-lg bg-transparent px-1 text-2xl font-semibold tracking-tight outline-none transition-colors hover:bg-surface-2 focus:bg-surface-2"
       value={v}
       maxLength={255}
       aria-label="Title"
@@ -47,6 +53,7 @@ function EditableTitle({ id, title }: { id: string; title: string }) {
         }
       }}
     />
+    </span>
   );
 }
 
@@ -66,7 +73,7 @@ export default function Transcript() {
   const activate = useActivateVersion();
   const say = useAnnouncer((s) => s.say);
   const view = useRef<TranscriptViewHandle>(null);
-  const [showTranslation, setShowTranslation] = useState(false);
+  const [side, setSide] = useState<null | "translation" | "answer">(null);
   const [audio, setAudio] = useState<HTMLAudioElement | null>(null);
   const prevStatus = useRef<string | undefined>(undefined);
 
@@ -229,7 +236,21 @@ export default function Transcript() {
         <div className="mx-auto max-w-6xl px-4 pb-3 pt-5 sm:px-6">
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
-              <EditableTitle id={r.id} title={r.title} />
+              <div className="flex min-w-0 items-center gap-2">
+                <EditableTitle id={r.id} title={r.title} />
+                {showTranscript && tid != null && (
+                  <button
+                    className={`ans-btn ${side === "answer" ? "ans-on" : ""}`}
+                    onClick={() => setSide((v) => (v === "answer" ? null : "answer"))}
+                    aria-pressed={side === "answer"}
+                    title={t("ans.title")}
+                    aria-label={t("ans.title")}
+                  >
+                    <Bot size={16} />
+                    <Mic size={12} className="ans-mic" />
+                  </button>
+                )}
+              </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
                 <span>{formatDate(r.created_at, lang)}</span>
                 <span className="tabular">{formatTime(r.duration_ms)}</span>
@@ -289,29 +310,34 @@ export default function Transcript() {
             </div>
           </div>
           {showTranscript && (
-            <div className="mt-3 flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2">
+            <div className="mt-4 flex items-center justify-between gap-3">
+              <div className="scroll-none flex min-w-0 items-center gap-1 overflow-x-auto py-0.5">
                 <Toolbar onNextUncertain={nextUncertain} onJump={(i) => jumpTo(i, false)} />
                 {tid != null && (
                   <>
-                    <span className="mx-1 h-5 w-px bg-border" />
-                    <VerifyBar tid={tid} onJump={(i) => jumpTo(i, false)} />
-                    <button
-                      className={`btn h-8 px-2.5 text-[13px] ${showTranslation ? "border-transparent bg-accent-soft text-accent" : "btn-ghost text-muted"}`}
-                      onClick={() => setShowTranslation((v) => !v)}
-                      aria-pressed={showTranslation}
-                      title={t("translate.title")}
-                    >
-                      <Languages size={15} />
-                      <span className="hidden sm:inline">{t("translate.button")}</span>
-                    </button>
+                    <Sep />
+                    <div className="tb-group">
+                      <VerifyButton />
+                      <button
+                        className={`tb-btn ${side === "translation" ? "tb-on" : ""}`}
+                        onClick={() => setSide((v) => (v === "translation" ? null : "translation"))}
+                        aria-pressed={side === "translation"}
+                        title={t("translate.title")}
+                      >
+                        <Languages size={15} />
+                        <span className="hidden md:inline">{t("translate.button")}</span>
+                      </button>
+                    </div>
                   </>
                 )}
               </div>
-              <SaveIndicator />
+              <div className="shrink-0">
+                <SaveIndicator />
+              </div>
             </div>
           )}
         </div>
+        {showTranscript && tid != null && <VerifyStrip tid={tid} onJump={(i) => jumpTo(i, false)} />}
       </div>
 
       {r.status === "failed" && r.transcript && (
@@ -341,7 +367,8 @@ export default function Transcript() {
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <TranscriptView ref={view} speakers={tr.data.speakers} recordingId={r.id} tid={tr.data.transcript.id} />
           <AnimatePresence>
-            {showTranslation && <TranslationPanel key="tr" tid={tr.data.transcript.id} onClose={() => setShowTranslation(false)} />}
+            {side === "translation" && <TranslationPanel key="tr" tid={tr.data.transcript.id} onClose={() => setSide(null)} />}
+            {side === "answer" && <AnswerPanel key="ans" recordingId={r.id} tid={tr.data.transcript.id} onClose={() => setSide(null)} />}
           </AnimatePresence>
         </div>
       ) : (

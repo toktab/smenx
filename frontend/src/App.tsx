@@ -4,6 +4,7 @@ import Home from "./pages/Home";
 import Library from "./pages/Library";
 import Record from "./pages/Record";
 import Transcript from "./pages/Transcript";
+import Answer from "./pages/Answer";
 
 export default function App() {
   return (
@@ -13,6 +14,7 @@ export default function App() {
         <Route path="record" element={<Record />} />
         <Route path="library" element={<Library />} />
         <Route path="r/:id" element={<Transcript />} />
+        <Route path="r/:id/answer" element={<Answer />} />
         <Route path="*" element={<Home />} />
       </Route>
     </Routes>
