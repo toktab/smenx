@@ -1,0 +1,34 @@
+SmenX - TODO (requested 12 Dec 2026)
+=====================================
+
+[x] 1. Rename the whole application to "SmenX" (was "Kartuli Scribe").
+
+[x] 2. Second AI ("AI checker") that reviews the recognised words against the
+       meaning of the whole transcript and flags words that look out of context.
+
+[x] 3. "Verify" mode on the transcript screen:
+       - Click Verify -> short wait -> transcript goes to the second AI.
+       - The AI flags suspicious words:
+           YELLOW = not sure if correct
+           RED    = ~99% sure it is wrong
+       - Click a flagged word -> mark it "Correct" or "Not correct".
+           Correct     -> turns green for a moment (nice animation), flag cleared.
+           Not correct -> asks "What should we replace this word with?"
+                          (AI suggestion pre-filled) -> word is replaced.
+       - In Verify mode you can still click any word and edit it as usual.
+
+[x] 4. Translation with the second AI. Many languages later; English only for now.
+
+[x] 5. Pick the best FREE AI for the second-AI features and explain how to get
+       its API key.
+
+[x] 6. Home screen: above the Upload / Record cards, in the middle, a model
+       selector for the voice-recognition (speech-to-text) AI. Only one for now
+       (ElevenLabs Scribe), so it is preselected. When the page loads, or when a
+       model is chosen, quickly check that the API server is online and working.
+
+[x] 7. The same kind of model selector (with the online check) for the
+       second AI.
+
+[x] 8. Usage menu (gauge icon, top right): ElevenLabs plan, credits used/left,
+       reset date and approximate minutes of talking left.
