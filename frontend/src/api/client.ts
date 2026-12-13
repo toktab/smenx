@@ -156,6 +156,15 @@ export interface ModelInfo {
   id: string;
   name: string;
   description?: string;
+  provider?: string;
+}
+export interface ProviderStatus {
+  id: string;
+  name: string;
+  ok: boolean;
+  status: string;
+  message: string;
+  count: number;
 }
 export interface CheckResult {
   ok: boolean;
@@ -166,6 +175,7 @@ export interface CheckResult {
 export interface AiModels extends CheckResult {
   models: ModelInfo[];
   default: string | null;
+  providers?: ProviderStatus[];
 }
 export interface Flag {
   id: number;

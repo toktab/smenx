@@ -151,7 +151,7 @@
   "models.online": "Online",
   "models.offline": "Offline",
   "models.recheck": "Check again",
-  "models.auto": "Automatic (newest Flash)",
+  "models.auto": "Automatic",
   "verify.button": "Verify",
   "verify.title": "AI check",
   "verify.running": "The AI is reading the transcript…",
@@ -186,5 +186,6 @@
   "usage.resets": "Resets on",
   "usage.perMinute": "credits per minute of audio",
   "usage.measured": "measured from your last {n} transcriptions",
-  "usage.estimated": "estimate, gets more accurate after each transcription"
+  "usage.estimated": "estimate, gets more accurate after each transcription",
+  "models.noKey": "no key"
 }

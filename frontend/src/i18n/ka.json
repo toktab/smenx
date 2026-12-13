@@ -151,7 +151,7 @@
   "models.online": "ხელმისაწვდომია",
   "models.offline": "მიუწვდომელია",
   "models.recheck": "ხელახლა შემოწმება",
-  "models.auto": "ავტომატური (უახლესი Flash)",
+  "models.auto": "ავტომატური",
   "verify.button": "შემოწმება",
   "verify.title": "AI შემოწმება",
   "verify.running": "AI კითხულობს ტექსტს…",
@@ -186,5 +186,6 @@
   "usage.resets": "განახლდება",
   "usage.perMinute": "კრედიტი აუდიოს ერთ წუთზე",
   "usage.measured": "გაზომილია ბოლო {n} ტრანსკრიფციით",
-  "usage.estimated": "მიახლოებითი, ზუსტდება ყოველი ტრანსკრიფციის შემდეგ"
+  "usage.estimated": "მიახლოებითი, ზუსტდება ყოველი ტრანსკრიფციის შემდეგ",
+  "models.noKey": "გასაღები არ არის"
 }
