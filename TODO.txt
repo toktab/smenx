@@ -37,3 +37,8 @@ SmenX - TODO (requested 12 Dec 2026)
 
 [x] 10. Slow AI tasks: after 15 s show "Taking too long?" with Cancel and
         "try another model" (Verify and translation).
+
+[x] 11. Toolbar no longer jumps; verify strip no longer covers the text.
+[x] 12. AI answerer: button next to the recording name (side panel + new tab),
+        settings next to Settings (business info, opening and closing messages, voice),
+        play buttons for client audio and spoken AI replies.
