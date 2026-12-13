@@ -21,6 +21,21 @@ from ..services.export import paragraphs, visible
 
 router = APIRouter(tags=["ai"])
 
+# Latest run per (kind, transcript). A cancelled run that finishes late must not overwrite a newer one.
+_latest_run: dict[tuple[str, int], int] = {}
+_run_counter = 0
+
+
+def _new_run(kind: str, tid: int) -> int:
+    global _run_counter
+    _run_counter += 1
+    _latest_run[(kind, tid)] = _run_counter
+    return _run_counter
+
+
+def _is_latest(kind: str, tid: int, run: int) -> bool:
+    return _latest_run.get((kind, tid)) == run
+
 STT_MODELS = [
     {"id": "scribe_v3", "name": "ElevenLabs Scribe v3", "provider": "elevenlabs"},
     {"id": "scribe_v2", "name": "ElevenLabs Scribe v2", "provider": "elevenlabs"},
@@ -165,6 +180,7 @@ def get_flags(tid: int, db: Session = Depends(get_db)):
 @router.post("/transcripts/{tid}/verify")
 async def verify(tid: int, body: VerifyIn):
     model = await _resolve_model(body.model)
+    run = _new_run("verify", tid)
 
     def load():
         with SessionLocal() as db:
@@ -188,6 +204,9 @@ async def verify(tid: int, body: VerifyIn):
 
     def save():
         with SessionLocal() as db:
+            if not _is_latest("verify", tid, run):  # cancelled / superseded: keep the newer result
+                rows = db.scalars(select(WordFlag).where(WordFlag.transcript_id == tid).order_by(WordFlag.id)).all()
+                return [_flag_out(r) for r in rows]
             db.execute(delete(WordFlag).where(WordFlag.transcript_id == tid, WordFlag.status == "open"))
             for f in found:
                 wid = words[f["index"]][0]
@@ -263,6 +282,7 @@ def get_translation(tid: int, lang: str = "en", db: Session = Depends(get_db)):
 @router.post("/transcripts/{tid}/translate")
 async def translate(tid: int, body: TranslateIn):
     model = await _resolve_model(body.model)
+    run = _new_run("translate", tid)
 
     def load():
         with SessionLocal() as db:
@@ -280,6 +300,8 @@ async def translate(tid: int, body: TranslateIn):
     def save():
         with SessionLocal() as db:
             t = db.scalar(select(Translation).where(Translation.transcript_id == tid, Translation.lang == body.lang))
+            if not _is_latest("translate", tid, run):  # cancelled / superseded
+                return _translation_out(t, h)
             if t is None:
                 t = Translation(transcript_id=tid, lang=body.lang, model_id=model, content=content, source_hash=h)
                 db.add(t)
