@@ -8,6 +8,7 @@ import { useT } from "../i18n";
 import { SERVER_KEYS, useSettings } from "../stores/settingsStore";
 import { Popover } from "./Popover";
 import { UsagePanel } from "./UsagePanel";
+import { AnswererSettingsButton, AnswererSettingsModal } from "./AnswererSettings";
 import { ShortcutsHelp } from "./ShortcutsHelp";
 import { LiveRegion, Toasts } from "./Toasts";
 
@@ -167,6 +168,7 @@ export function AppShell() {
             {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
           </button>
           <UsagePanel />
+          <AnswererSettingsButton />
           <SettingsPanel />
           <ShortcutsHelp />
         </div>
@@ -174,6 +176,7 @@ export function AppShell() {
       <main className="flex min-h-0 flex-1 flex-col">
         <Outlet />
       </main>
+      <AnswererSettingsModal />
       <Toasts />
       <LiveRegion />
     </div>

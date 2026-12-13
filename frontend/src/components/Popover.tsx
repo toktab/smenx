@@ -57,7 +57,7 @@ export function Popover({
   );
 }
 
-export function Modal({ open, onClose, children, label }: { open: boolean; onClose: () => void; children: ReactNode; label: string }) {
+export function Modal({ open, onClose, children, label, className }: { open: boolean; onClose: () => void; children: ReactNode; label: string; className?: string }) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -78,7 +78,7 @@ export function Modal({ open, onClose, children, label }: { open: boolean; onClo
             role="dialog"
             aria-modal="true"
             aria-label={label}
-            className="card w-full max-w-md p-6"
+            className={clsx("card w-full p-6", className ?? "max-w-md")}
             initial={{ opacity: 0, y: 12, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8 }}
