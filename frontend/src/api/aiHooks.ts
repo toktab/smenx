@@ -41,8 +41,8 @@ export function useFlags(tid: number | undefined) {
 export function useVerify(tid: number) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { model?: string | null; reason_lang: string }) =>
-      api<{ flags: Flag[]; model: string; checked_at: string }>(`/transcripts/${tid}/verify`, { method: "POST", json: { ...body, model: body.model || null } }),
+    mutationFn: ({ signal, ...body }: { model?: string | null; reason_lang: string; signal?: AbortSignal }) =>
+      api<{ flags: Flag[]; model: string; checked_at: string }>(`/transcripts/${tid}/verify`, { method: "POST", json: { ...body, model: body.model || null }, signal }),
     onSuccess: (r) => qc.setQueryData(["flags", tid], { flags: r.flags, checked_at: r.checked_at }),
   });
 }
@@ -70,7 +70,11 @@ export function useTranslation(tid: number | undefined, lang: string, enabled: b
 export function useTranslate(tid: number, lang: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (model: string | null) => api<{ translation: TranslationData }>(`/transcripts/${tid}/translate`, { method: "POST", json: { lang, model } }),
+    mutationFn: ({ model, signal }: { model: string | null; signal?: AbortSignal }) =>
+      api<{ translation: TranslationData }>(`/transcripts/${tid}/translate`, { method: "POST", json: { lang, model }, signal }),
     onSuccess: (r) => qc.setQueryData(["translation", tid, lang], r),
   });
 }
+
+/** Errors from a request the user cancelled should not be shown. */
+export const isAborted = (e: unknown) => (e as { code?: string })?.code === "aborted";

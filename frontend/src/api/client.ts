@@ -107,7 +107,8 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
   let r: Response;
   try {
     r = await fetch("/api" + path, { ...init, headers, body });
-  } catch {
+  } catch (e) {
+    if ((e as Error)?.name === "AbortError") throw new ApiError(0, "aborted", "Cancelled");
     throw new ApiError(0, "network", "network");
   }
   if (!r.ok) throw await parseError(r);

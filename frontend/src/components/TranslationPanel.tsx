@@ -1,6 +1,8 @@
 import { motion } from "framer-motion";
 import { AlertTriangle, Copy, Languages, Loader2, X } from "lucide-react";
-import { useTranslate, useTranslation } from "../api/aiHooks";
+import { isAborted, useTranslate, useTranslation } from "../api/aiHooks";
+import { useEffect, useRef } from "react";
+import { SlowNotice } from "./SlowNotice";
 import { useT } from "../i18n";
 import { formatTime } from "../lib/format";
 import { usePlayer } from "../stores/playerStore";
@@ -16,7 +18,19 @@ export function TranslationPanel({ tid, onClose }: { tid: number; onClose: () =>
   const run = useTranslate(tid, lang);
   const tr = q.data?.translation;
 
-  const go = () => run.mutate(aiModel, { onError: (e) => toast.error(e.message) });
+  const ctrl = useRef<AbortController | null>(null);
+  const go = (model: string | null = aiModel) => {
+    ctrl.current?.abort();
+    const c = new AbortController();
+    ctrl.current = c;
+    run.mutate({ model, signal: c.signal }, { onError: (e) => !isAborted(e) && toast.error(e.message) });
+  };
+  const cancel = () => {
+    ctrl.current?.abort();
+    ctrl.current = null;
+    run.reset();
+  };
+  useEffect(() => () => ctrl.current?.abort(), []);
   const copy = () => {
     if (!tr) return;
     navigator.clipboard.writeText(tr.paragraphs.map((p) => (p.speaker ? `${p.speaker}: ${p.text}` : p.text)).join("\n\n"));
@@ -51,6 +65,7 @@ export function TranslationPanel({ tid, onClose }: { tid: number; onClose: () =>
             <Loader2 size={22} className="animate-spin text-accent" />
             {t("translate.running")}
             <span className="text-xs">{t("verify.runningHint")}</span>
+            <SlowNotice running={run.isPending} onCancel={cancel} onRetry={(m) => go(m)} />
           </div>
         ) : q.isLoading ? (
           <div className="py-16 text-center text-muted">
@@ -59,7 +74,7 @@ export function TranslationPanel({ tid, onClose }: { tid: number; onClose: () =>
         ) : !tr ? (
           <div className="flex flex-col items-center gap-4 py-16 text-center text-muted">
             {t("translate.empty")}
-            <button className="btn btn-primary" onClick={go}>
+            <button className="btn btn-primary" onClick={() => go()}>
               <Languages size={15} /> {t("translate.run")}
             </button>
           </div>
@@ -70,7 +85,7 @@ export function TranslationPanel({ tid, onClose }: { tid: number; onClose: () =>
                 <AlertTriangle size={15} className="mt-0.5 shrink-0" />
                 <div className="flex-1">
                   {t("translate.outdated")}
-                  <button className="mt-2 block font-medium underline" onClick={go}>
+                  <button className="mt-2 block font-medium underline" onClick={() => go()}>
                     {t("translate.update")}
                   </button>
                 </div>
@@ -91,7 +106,7 @@ export function TranslationPanel({ tid, onClose }: { tid: number; onClose: () =>
             ))}
             <div className="mt-6 flex items-center justify-between border-t border-border pt-3 text-xs text-muted">
               <span>{tr.model_id}</span>
-              <button className="hover:text-accent" onClick={go}>
+              <button className="hover:text-accent" onClick={() => go()}>
                 {t("translate.update")}
               </button>
             </div>

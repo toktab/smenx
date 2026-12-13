@@ -187,5 +187,9 @@
   "usage.perMinute": "credits per minute of audio",
   "usage.measured": "measured from your last {n} transcriptions",
   "usage.estimated": "estimate, gets more accurate after each transcription",
-  "models.noKey": "no key"
+  "models.noKey": "no key",
+  "slow.title": "Taking too long?",
+  "slow.cancel": "Cancel",
+  "slow.other": "Try another model…",
+  "slow.retry": "Cancel and retry"
 }

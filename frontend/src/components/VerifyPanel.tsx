@@ -2,7 +2,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronRight, Loader2, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { useFlags, usePatchFlag, useVerify as useVerifyMutation } from "../api/aiHooks";
+import { isAborted, useFlags, usePatchFlag, useVerify as useVerifyMutation } from "../api/aiHooks";
+import { SlowNotice } from "./SlowNotice";
 import { useT } from "../i18n";
 import { useEditor } from "../stores/editorStore";
 import { useSettings } from "../stores/settingsStore";
@@ -25,12 +26,22 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
   }, [flags.data]);
   useEffect(() => () => useVerify.getState().setActive(false), []);
 
-  const start = () => {
+  const ctrl = useRef<AbortController | null>(null);
+  const start = (model: string | null = aiModel) => {
+    ctrl.current?.abort();
+    const c = new AbortController();
+    ctrl.current = c;
     run.mutate(
-      { model: aiModel, reason_lang: lang === "ka" ? "ka" : "en" },
-      { onError: (e) => toast.error(e.message) },
+      { model, reason_lang: lang === "ka" ? "ka" : "en", signal: c.signal },
+      { onError: (e) => !isAborted(e) && toast.error(e.message) },
     );
   };
+  const cancel = () => {
+    ctrl.current?.abort();
+    ctrl.current = null;
+    run.reset();
+  };
+  useEffect(() => () => ctrl.current?.abort(), []);
   const toggle = () => {
     const next = !active;
     useVerify.getState().setActive(next);
@@ -86,6 +97,9 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
                   <Loader2 size={14} className="animate-spin" /> {t("verify.running")}
                   <span className="hidden text-xs md:inline">{t("verify.runningHint")}</span>
                 </span>
+              ) : null}
+              {run.isPending ? (
+                <SlowNotice compact running={run.isPending} onCancel={cancel} onRetry={(m) => start(m)} />
               ) : flags.data?.checked_at || run.isSuccess ? (
                 open.length ? (
                   <>
@@ -104,7 +118,7 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
                 )
               ) : null}
               <span className="ml-auto flex items-center gap-2">
-                <button className="btn btn-ghost h-7 px-2 text-[13px]" disabled={run.isPending} onClick={start}>
+                <button className="btn btn-ghost h-7 px-2 text-[13px]" disabled={run.isPending} onClick={() => start()}>
                   {t("verify.recheck")}
                 </button>
                 <button className="btn btn-ghost btn-icon h-7 w-7" onClick={() => useVerify.getState().setActive(false)} title={t("verify.exit")} aria-label={t("verify.exit")}>
