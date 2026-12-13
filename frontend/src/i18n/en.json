@@ -223,5 +223,14 @@
   "ans.client": "Client",
   "ans.greetingLabel": "Opening ·",
   "ans.closingLabel": "Closing ·",
-  "ans.ttsNote": "AI voice uses ElevenLabs credits the first time each answer is played; replays are free."
+  "ans.ttsNote": "AI voice uses ElevenLabs credits the first time each answer is played; replays are free.",
+  "backup.title": "Backup",
+  "backup.hint": "Save everything (recordings, transcripts, edits, AI results, settings, AI answerer info) to one .zip file, or restore it. API keys are never included.",
+  "backup.includeAudio": "Include audio files (bigger file)",
+  "backup.export": "Export",
+  "backup.import": "Import",
+  "backup.confirmTitle": "Replace all data with this backup?",
+  "backup.confirmBody": "Everything currently in SmenX will be replaced by the contents of this backup. A safety copy of your current data is saved automatically first (in the storage/backups folder).",
+  "backup.confirmButton": "Replace and import",
+  "backup.imported": "Backup imported: {n} recordings"
 }

@@ -8,6 +8,7 @@ import { useT } from "../i18n";
 import { SERVER_KEYS, useSettings } from "../stores/settingsStore";
 import { Popover } from "./Popover";
 import { UsagePanel } from "./UsagePanel";
+import { BackupSection } from "./BackupSection";
 import { AnswererSettingsButton, AnswererSettingsModal } from "./AnswererSettings";
 import { ShortcutsHelp } from "./ShortcutsHelp";
 import { LiveRegion, Toasts } from "./Toasts";
@@ -110,6 +111,7 @@ function SettingsPanel() {
               </span>
             </div>
           </div>
+          <BackupSection />
           <div>
             <h4 className="mb-1 font-semibold">{t("settings.privacy")}</h4>
             <p className="leading-relaxed text-muted">{t("settings.privacyBody")}</p>
