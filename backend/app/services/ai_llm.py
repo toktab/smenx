@@ -306,6 +306,11 @@ def _oa_raise(provider: str, r: httpx.Response) -> None:
         msg = r.text[:200]
     if r.status_code in (401, 403):
         raise AIError("bad_api_key", f"{name} API key missing or wrong (check {env} in backend/.env).", 401)
+    if r.status_code == 402:
+        hint = " Open console.mistral.ai, go to Billing and choose the free Experiment plan." if provider == "mistral" else ""
+        raise AIError("no_plan", f"{name} account has no active plan yet.{hint}", 402)
+    if r.status_code == 403 and "tier" in (msg or "").lower():
+        raise AIError("tier_not_allowed", f"This {name} model isn't included in your plan. Pick another one.", 403)
     if r.status_code == 429:
         raise AIError("rate_limited", f"{name} free-tier limit reached. Wait a minute and try again.", 429)
     if r.status_code == 404:
@@ -362,10 +367,17 @@ def _oa_list_models(provider: str) -> list[dict]:
 
 
 def _oa_check_model(provider: str, model: str) -> dict:
+    """Tiny 1-token request: proves the key, the plan and the model all work (listing models alone doesn't)."""
+    name = PROVIDERS[provider]["name"]
+    if not _key_set(provider):
+        raise AIError("no_api_key", f"Add {_oa_conf(provider)[2]} to backend/.env and restart the backend.", 400)
     t0 = time.perf_counter()
-    ids = {m["name"] for m in _oa_list_models(provider)}
-    if model not in ids:
-        raise AIError("model_not_found", f"{PROVIDERS[provider]['name']} has no model {model}", 404)
+    try:
+        with _oa_client(provider, 20) as c:
+            r = c.post("/chat/completions", json={"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "Hi"}]})
+            _oa_raise(provider, r)
+    except httpx.TransportError as e:
+        raise AIError("offline", f"Can't reach {name} ({e.__class__.__name__}).", 503)
     return {"latency_ms": int((time.perf_counter() - t0) * 1000)}
 
 
@@ -423,6 +435,12 @@ def list_all() -> tuple[list[dict], list[dict]]:
     for pid, p in PROVIDERS.items():
         try:
             ms = _gemini_list_models() if pid == "gemini" else _oa_list_models(pid)
+            if pid != "gemini" and ms:
+                try:  # listing works even without a plan; a 1-token call shows whether the account can actually generate
+                    _oa_check_model(pid, _bare(ms[0]["id"]))
+                except AIError as e:
+                    if e.code in ("no_plan", "bad_api_key"):
+                        raise
             for m in ms:
                 m["provider"] = pid
             models += ms
