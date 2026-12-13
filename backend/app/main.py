@@ -73,6 +73,8 @@ def health(db: Session = Depends(get_db)):
         "db": db_status,
         "elevenlabs_key": "set" if s.api_key_set else "missing",
         "gemini_key": "set" if s.gemini_key_set else "missing",
+        "groq_key": "set" if s.groq_api_key else "missing",
+        "mistral_key": "set" if s.mistral_api_key else "missing",
         "ffprobe": "found" if find_ffprobe() else "missing",
         "model": s.elevenlabs_stt_model,
         "max_upload_mb": s.max_upload_mb,

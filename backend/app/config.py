@@ -26,7 +26,11 @@ class Settings(BaseSettings):
     # Second AI (checker + translation): Google Gemini
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
-    ai_model: str = ""  # empty = newest stable Gemini Flash model the key can use
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    mistral_api_key: str = ""
+    mistral_base_url: str = "https://api.mistral.ai/v1"
+    ai_model: str = ""  # empty = newest Gemini Flash (or first Groq/Mistral model if no Gemini key)
     ai_timeout_seconds: float = 180.0
 
     @property

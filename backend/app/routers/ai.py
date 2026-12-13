@@ -16,7 +16,7 @@ from ..config import get_settings
 from ..db import SessionLocal, get_db
 from ..errors import ApiError
 from ..models import Speaker, Transcript, Word, WordFlag, Translation
-from ..services import ai_gemini as ai
+from ..services import ai_llm as ai
 from ..services.export import paragraphs, visible
 
 router = APIRouter(tags=["ai"])
@@ -109,11 +109,11 @@ async def stt_usage_info(model: str | None = None):
 
 @router.get("/ai/models")
 async def ai_models():
-    try:
-        models = await asyncio.to_thread(ai.list_models)
-    except ai.AIError as e:
-        return {"ok": False, "status": e.code, "message": e.message, "models": [], "default": None, "provider": "gemini"}
-    return {"ok": True, "status": "online", "message": "Online", "models": models, "default": ai.default_model(models), "provider": "gemini"}
+    models, providers = await asyncio.to_thread(ai.list_all)
+    if not models:
+        errs = [p for p in providers if p["status"] != "no_api_key"] or providers
+        return {"ok": False, "status": errs[0]["status"], "message": errs[0]["message"], "models": [], "default": None, "providers": providers}
+    return {"ok": True, "status": "online", "message": "Online", "models": models, "default": ai.default_model(models), "providers": providers}
 
 
 @router.get("/ai/check")

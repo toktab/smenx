@@ -1,4 +1,7 @@
-"""Second AI (Google Gemini): model listing / online check, word checker, translation."""
+"""Second AI (Gemini, Groq, Mistral): model listing / online checks, word checker, translation.
+
+Model ids are "<provider>:<model>", e.g. "groq:llama-3.3-70b-versatile". An id without a
+prefix is a Gemini model (older saved settings)."""
 from __future__ import annotations
 
 import json
@@ -64,7 +67,7 @@ def _rank(mid: str) -> tuple:
     return (_version(mid), not unstable, not lite, not dated, -len(mid))
 
 
-def list_models() -> list[dict]:
+def _gemini_list_models() -> list[dict]:
     s = get_settings()
     if not s.gemini_key_set:
         raise AIError("no_api_key", "Add GEMINI_API_KEY to backend/.env and restart the backend.", 400)
@@ -92,16 +95,7 @@ def list_models() -> list[dict]:
     return out
 
 
-def default_model(models: list[dict]) -> str | None:
-    s = get_settings()
-    ids = [m["id"] for m in models]
-    if s.ai_model and s.ai_model in ids:
-        return s.ai_model
-    flash = [i for i in ids if "flash" in i]
-    return (flash or ids or [None])[0]
-
-
-def check_model(model_id: str) -> dict:
+def _gemini_check_model(model_id: str) -> dict:
     s = get_settings()
     if not s.gemini_key_set:
         raise AIError("no_api_key", "Add GEMINI_API_KEY to backend/.env and restart the backend.", 400)
@@ -118,7 +112,7 @@ def check_model(model_id: str) -> dict:
 # ------------------------------------------------------------------ generation
 
 
-def generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2) -> dict:
+def _gemini_generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2) -> dict:
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -191,12 +185,14 @@ CONTEXT = 60
 def check_words(model_id: str, words: list[str], reason_lang: str = "en") -> list[dict]:
     """Returns [{index, level, reason, suggestion}] with indexes into `words`."""
     system = CHECK_SYSTEM.format(reason_lang=LANG_NAMES.get(reason_lang, "English"))
+    small = provider_of(model_id) != "gemini"  # Groq/Mistral free tiers have small token-per-minute limits
+    chunk, ctx_chars = (250, 3000) if small else (CHUNK, 12000)
     summary_text = " ".join(words)
-    if len(summary_text) > 12000:
-        summary_text = summary_text[:12000] + " …"
+    if len(summary_text) > ctx_chars:
+        summary_text = summary_text[:ctx_chars] + " …"
     flags: dict[int, dict] = {}
-    for start in range(0, len(words), CHUNK):
-        end = min(start + CHUNK, len(words))
+    for start in range(0, len(words), chunk):
+        end = min(start + chunk, len(words))
         lo, hi = max(0, start - CONTEXT), min(len(words), end + CONTEXT)
         lines = [f"{i}: {words[i]}" for i in range(lo, hi)]
         prompt = (
@@ -239,6 +235,7 @@ TRANSLATE_SCHEMA = {
 
 def translate_paragraphs(model_id: str, paragraphs: list[str], dst: str = "en", src: str = "ka") -> list[str]:
     system = TRANSLATE_SYSTEM.format(src=LANG_NAMES.get(src, src), dst=LANG_NAMES.get(dst, dst))
+    limit = 8000 if provider_of(model_id) == "gemini" else 2500
     out: list[str] = []
     batch: list[str] = []
     size = 0
@@ -255,9 +252,214 @@ def translate_paragraphs(model_id: str, paragraphs: list[str], dst: str = "en", 
         batch, size = [], 0
 
     for p in paragraphs:
-        if batch and (size + len(p) > 8000 or len(batch) >= 40):
+        if batch and (size + len(p) > limit or len(batch) >= 40):
             flush()
         batch.append(p)
         size += len(p)
     flush()
     return out
+
+
+# ------------------------------------------------------------------ providers (OpenAI-compatible: Groq, Mistral)
+
+PROVIDERS = {
+    "gemini": {"name": "Google Gemini"},
+    "groq": {"name": "Groq"},
+    "mistral": {"name": "Mistral"},
+}
+
+
+def provider_of(model_id: str) -> str:
+    p, sep, _ = model_id.partition(":")
+    return p if sep and p in PROVIDERS else "gemini"
+
+
+def _bare(model_id: str) -> str:
+    p, sep, rest = model_id.partition(":")
+    return rest if sep and p in PROVIDERS else model_id
+
+
+def _oa_conf(provider: str) -> tuple[str, str, str]:
+    """(base_url, api_key, env var name)"""
+    s = get_settings()
+    if provider == "groq":
+        return s.groq_base_url.rstrip("/"), s.groq_api_key, "GROQ_API_KEY"
+    return s.mistral_base_url.rstrip("/"), s.mistral_api_key, "MISTRAL_API_KEY"
+
+
+def _key_set(provider: str) -> bool:
+    s = get_settings()
+    if provider == "gemini":
+        return s.gemini_key_set
+    key = _oa_conf(provider)[1]
+    return bool(key) and key != "your_key_here"
+
+
+def _oa_raise(provider: str, r: httpx.Response) -> None:
+    if r.status_code < 400:
+        return
+    name, env = PROVIDERS[provider]["name"], _oa_conf(provider)[2]
+    try:
+        err = r.json()
+        msg = (err.get("error") or {}).get("message") if isinstance(err.get("error"), dict) else (err.get("message") or err.get("detail") or "")
+    except Exception:
+        msg = r.text[:200]
+    if r.status_code in (401, 403):
+        raise AIError("bad_api_key", f"{name} API key missing or wrong (check {env} in backend/.env).", 401)
+    if r.status_code == 429:
+        raise AIError("rate_limited", f"{name} free-tier limit reached. Wait a minute and try again.", 429)
+    if r.status_code == 404:
+        raise AIError("model_not_found", f"{name} model not available: {msg}", 404)
+    raise AIError("provider_error", f"{name} error {r.status_code}: {msg}")
+
+
+def _oa_client(provider: str, timeout: float | None = None) -> httpx.Client:
+    base, key, _ = _oa_conf(provider)
+    return httpx.Client(
+        base_url=base,
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=httpx.Timeout(timeout or get_settings().ai_timeout_seconds, connect=15),
+    )
+
+
+_OA_EXCLUDE = ("whisper", "tts", "guard", "embed", "moderation", "ocr", "audio", "vision", "voxtral", "transcribe", "prompt-guard", "orpheus", "playai", "compound")
+
+
+def _oa_rank(provider: str, mid: str) -> tuple:
+    prefs = {
+        "groq": ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "70b", "120b", "versatile"),
+        "mistral": ("mistral-large-latest", "mistral-medium-latest", "large", "medium"),
+    }[provider]
+    score = next((len(prefs) - i for i, p in enumerate(prefs) if p in mid), 0)
+    return (score, "latest" in mid, -len(mid))
+
+
+def _oa_list_models(provider: str) -> list[dict]:
+    name, env = PROVIDERS[provider]["name"], _oa_conf(provider)[2]
+    if not _key_set(provider):
+        raise AIError("no_api_key", f"Add {env} to backend/.env and restart the backend.", 400)
+    try:
+        with _oa_client(provider, 20) as c:
+            r = c.get("/models")
+            _oa_raise(provider, r)
+            data = r.json().get("data", [])
+    except httpx.TransportError as e:
+        raise AIError("offline", f"Can't reach {name} ({e.__class__.__name__}).", 503)
+    out, seen = [], set()
+    for m in data:
+        mid = m.get("id", "")
+        if not mid or mid in seen or any(x in mid.lower() for x in _OA_EXCLUDE):
+            continue
+        if m.get("active") is False or m.get("deprecation"):
+            continue
+        caps = m.get("capabilities")
+        if isinstance(caps, dict) and caps.get("completion_chat") is False:
+            continue
+        seen.add(mid)
+        out.append({"id": f"{provider}:{mid}", "name": mid, "description": (m.get("description") or "")[:200]})
+    out.sort(key=lambda x: _oa_rank(provider, x["name"]), reverse=True)
+    return out
+
+
+def _oa_check_model(provider: str, model: str) -> dict:
+    t0 = time.perf_counter()
+    ids = {m["name"] for m in _oa_list_models(provider)}
+    if model not in ids:
+        raise AIError("model_not_found", f"{PROVIDERS[provider]['name']} has no model {model}", 404)
+    return {"latency_ms": int((time.perf_counter() - t0) * 1000)}
+
+
+def _oa_generate_json(provider: str, model: str, system: str, prompt: str, schema: dict, temperature: float) -> dict:
+    name = PROVIDERS[provider]["name"]
+    if not _key_set(provider):
+        raise AIError("no_api_key", f"Add {_oa_conf(provider)[2]} to backend/.env and restart the backend.", 400)
+    sys_full = system + "\n\nAnswer with ONLY a JSON object that matches this JSON schema (types in OpenAPI style):\n" + json.dumps(schema)
+    body = {
+        "model": model,
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": sys_full}, {"role": "user", "content": prompt}],
+    }
+    last: AIError | None = None
+    for attempt in range(3):
+        try:
+            with _oa_client(provider) as c:
+                r = c.post("/chat/completions", json=body)
+            if r.status_code >= 500:
+                last = AIError("provider_error", f"{name} is unavailable ({r.status_code}).")
+                time.sleep(2 * (attempt + 1))
+                continue
+            if r.status_code == 429 and attempt < 2:
+                wait = float(r.headers.get("retry-after") or 0) or 10.0 * (attempt + 1)
+                last = AIError("rate_limited", f"{name} free-tier limit reached. Wait a minute and try again.", 429)
+                time.sleep(min(wait, 30))
+                continue
+            _oa_raise(provider, r)
+            choices = r.json().get("choices") or []
+            text = (choices[0].get("message") or {}).get("content") if choices else None
+            if not text:
+                raise AIError("empty_response", f"{name} returned no answer.")
+            if isinstance(text, list):  # Mistral can return content chunks
+                text = "".join(x.get("text", "") for x in text if isinstance(x, dict))
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                m = re.search(r"\{.*\}", text, re.S)
+                if m:
+                    return json.loads(m.group(0))
+                raise AIError("bad_response", f"{name} returned an answer that isn't valid JSON.")
+        except httpx.TransportError as e:
+            last = AIError("offline", f"Can't reach {name} ({e.__class__.__name__}).", 503)
+            time.sleep(2)
+    raise last or AIError("provider_error", f"{name} call failed")
+
+
+# ------------------------------------------------------------------ public API (dispatch by provider)
+
+
+def list_all() -> tuple[list[dict], list[dict]]:
+    """(models, providers status). Models carry a "provider" field; providers without a key are reported, not raised."""
+    models, providers = [], []
+    for pid, p in PROVIDERS.items():
+        try:
+            ms = _gemini_list_models() if pid == "gemini" else _oa_list_models(pid)
+            for m in ms:
+                m["provider"] = pid
+            models += ms
+            providers.append({"id": pid, "name": p["name"], "ok": True, "status": "online", "message": "Online", "count": len(ms)})
+        except AIError as e:
+            providers.append({"id": pid, "name": p["name"], "ok": False, "status": e.code, "message": e.message, "count": 0})
+    return models, providers
+
+
+def list_models() -> list[dict]:
+    models, providers = list_all()
+    if not models:
+        errs = [p for p in providers if p["status"] != "no_api_key"] or providers
+        raise AIError(errs[0]["status"], errs[0]["message"], 400 if errs[0]["status"] == "no_api_key" else 502)
+    return models
+
+
+def default_model(models: list[dict]) -> str | None:
+    s = get_settings()
+    ids = [m["id"] for m in models]
+    if s.ai_model and s.ai_model in ids:
+        return s.ai_model
+    for pid in PROVIDERS:  # first provider that works, in order Gemini -> Groq -> Mistral
+        mine = [m["id"] for m in models if m.get("provider") == pid]
+        if mine:
+            flash = [i for i in mine if "flash" in i] if pid == "gemini" else []
+            return (flash or mine)[0]
+    return None
+
+
+def check_model(model_id: str) -> dict:
+    p = provider_of(model_id)
+    return _gemini_check_model(_bare(model_id)) if p == "gemini" else _oa_check_model(p, _bare(model_id))
+
+
+def generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2) -> dict:
+    p = provider_of(model_id)
+    if p == "gemini":
+        return _gemini_generate_json(_bare(model_id), system, prompt, schema, temperature)
+    return _oa_generate_json(p, _bare(model_id), system, prompt, schema, temperature)
