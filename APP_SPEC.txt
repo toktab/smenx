@@ -1,0 +1,998 @@
+=====================================================================
+  KARTULI SCRIBE - Georgian Voice Transcription App
+  Full build specification (v1)
+  Written: 12 Dec 2026
+=====================================================================
+
+"Kartuli Scribe" is a working name. Change it whenever you like.
+
+TABLE OF CONTENTS
+  1.  What the app does
+  2.  Tech stack (and why)
+  3.  Speech-to-text provider: ElevenLabs Scribe
+  4.  User flows
+  5.  Feature details
+  6.  Synced playback and word highlighting (how it works)
+  7.  Manual word editing (how timings are kept)
+  8.  Database (MySQL, local) - full schema
+  9.  Backend API (Python / FastAPI)
+  10. Frontend (React + Vite) - structure and components
+  11. Design system - premium, simple, interactive, easy to read
+  12. Project folder layout
+  13. Configuration (.env)
+  14. Local setup on Windows
+  15. Error handling and edge cases
+  16. Security and privacy
+  17. Costs
+  18. Build milestones
+  19. Acceptance checklist (definition of done)
+  20. Later ideas (not in v1)
+
+
+---------------------------------------------------------------------
+1. WHAT THE APP DOES
+---------------------------------------------------------------------
+
+A web app that turns Georgian speech into text you can follow and fix.
+
+Two ways to get audio in:
+  Option 1 - UPLOAD: pick an audio (or video) file from the computer.
+  Option 2 - RECORD: press Record, speak, press Stop. The real audio
+             is saved as a file, exactly like an uploaded one.
+
+After that, both options behave the same:
+  - The audio is sent to ElevenLabs Scribe and comes back as Georgian
+    text where every word has a start time and an end time.
+  - Press Play: the audio plays and the transcript follows along. The
+    word being spoken right now is highlighted, and the view scrolls
+    to keep it on screen.
+  - Click any word to jump the audio to that word.
+  - Double-click any word to fix it by hand. The fixed word keeps its
+    timing, so highlighting still works after editing.
+  - Everything (audio file, transcript, edits) is saved locally in
+    MySQL and on disk, so it is there next time.
+
+
+---------------------------------------------------------------------
+2. TECH STACK (AND WHY)
+---------------------------------------------------------------------
+
+Frontend : React 18 + Vite + TypeScript
+Backend  : Python 3.12 + FastAPI + Uvicorn
+Database : MySQL 8 (local)
+ORM      : SQLAlchemy 2.x + Alembic (migrations), driver: PyMySQL
+STT      : ElevenLabs Scribe (official "elevenlabs" Python SDK, or plain
+           HTTPS with httpx)
+
+Is Python the right backend? Yes, keep Python. Reasons:
+  - ElevenLabs ships an official, well-maintained Python SDK.
+  - FastAPI is fast, async (good for uploads and waiting on the STT
+    call), and auto-generates API docs at /docs.
+  - Pydantic validates every request/response for free.
+  - Audio tooling (ffmpeg wrappers, duration probing) is easy in Python.
+  - If you later add your own Georgian model or post-processing
+    (spell check, punctuation, AI summaries), the AI/ML ecosystem is
+    in Python.
+
+Only alternative worth considering: Node.js (Express/Fastify) +
+TypeScript, so the whole project is one language. Choose that only if
+having a single language matters more to you than the points above.
+This spec assumes Python.
+
+Frontend libraries:
+  - react-router-dom        pages / routing
+  - @tanstack/react-query   server data fetching + caching
+  - zustand                 small global state (player, editor)
+  - wavesurfer.js v7        waveform display + seeking
+  - framer-motion           smooth, subtle animations
+  - lucide-react            clean icon set
+  - tailwindcss v4          styling (with the design tokens in sec. 11)
+  - clsx                    conditional class names
+
+Backend libraries:
+  fastapi, uvicorn[standard], sqlalchemy, alembic, pymysql,
+  cryptography (needed by PyMySQL for MySQL 8 auth), pydantic-settings,
+  python-multipart (file uploads), httpx, elevenlabs, mutagen (read
+  audio duration), python-dotenv.
+  Optional: ffmpeg installed on the machine (for converting odd formats
+  and for reading duration of webm recordings).
+
+
+---------------------------------------------------------------------
+3. SPEECH-TO-TEXT PROVIDER: ELEVENLABS SCRIBE
+---------------------------------------------------------------------
+
+Why Scribe (from the earlier comparison):
+  - Georgian accuracy near the top (Scribe v2 about 6.9% word error
+    rate on Georgian benchmarks; Tembra claims 6.6% but has no public
+    API).
+  - Only one of the four researched services (Tembra, ElevenLabs
+    Scribe, ASR.GE, WaveTO.AI) with a public, documented API and
+    public prices.
+  - Returns a timestamp for every single word - required for the live
+    highlighting.
+  - Cheap: about $0.20 per hour of audio, free plan available.
+
+Model choice:
+  ElevenLabs released Scribe v3 at the same price, with ElevenLabs
+  claiming about 27% fewer word errors than v2 overall. Georgian-
+  specific numbers for v3 were not verified. So:
+    - Default model: scribe_v3
+    - Keep the model in config (ELEVENLABS_STT_MODEL) so you can switch
+      to scribe_v2 in one line if v3 does worse on your Georgian audio.
+    - Store which model produced each transcript (column in DB).
+
+API call (batch, one request per file):
+  POST https://api.elevenlabs.io/v1/speech-to-text
+  Header : xi-api-key: <ELEVENLABS_API_KEY>
+  Body   : multipart/form-data
+    file                    = the audio file
+    model_id                = "scribe_v3"   (or "scribe_v2")
+    language_code           = "ka"           (Georgian; do NOT rely on
+                                              auto-detect)
+    timestamps_granularity  = "word"
+    diarize                 = true           (who is speaking; optional
+                                              but useful for interviews)
+    tag_audio_events        = false          (no "(laughter)" tags in v1)
+
+  Limits: audio must be at least 100 ms. Files up to 5 GB are allowed
+  by ElevenLabs; this app caps uploads at 500 MB (configurable).
+
+Response (what we use):
+  {
+    "language_code": "ka",
+    "language_probability": 0.98,
+    "text": "full transcript text ...",
+    "audio_duration_secs": 63.4,
+    "transcription_id": "...",
+    "words": [
+      { "text": "გამარჯობა", "type": "word",
+        "start": 0.12, "end": 0.74,
+        "speaker_id": "speaker_0", "logprob": -0.05 },
+      { "text": " ", "type": "spacing", "start": 0.74, "end": 0.80 },
+      ...
+    ]
+  }
+
+  - "type" is "word", "spacing" or "audio_event".
+  - "start"/"end" are seconds (may be null on rare items).
+  - "logprob" is <= 0; closer to 0 means more confident. We use it to
+    underline words the model was unsure about.
+
+  We store times as integer milliseconds (start_ms, end_ms) to avoid
+  float rounding problems.
+
+Important: the API key lives ONLY in the backend .env. The browser
+never talks to ElevenLabs directly.
+
+Docs: https://elevenlabs.io/docs/api-reference/speech-to-text/convert
+
+
+---------------------------------------------------------------------
+4. USER FLOWS
+---------------------------------------------------------------------
+
+4.1 Upload flow (Option 1)
+  1. Home screen -> big card "Upload audio".
+  2. Drag a file onto the card, or click to choose.
+     Accepted: mp3, wav, m4a, aac, ogg, opus, webm, flac, mp4, mov.
+  3. File uploads with a progress bar.
+  4. Backend saves the file, creates a "recording" row, and starts
+     transcription in the background. Status goes:
+        uploaded -> transcribing -> ready   (or -> failed)
+  5. Frontend polls status every 2 s (or uses Server-Sent Events) and
+     shows a calm animated "Transcribing..." state.
+  6. When ready, the Transcript screen opens automatically.
+
+4.2 Record flow (Option 2)
+  1. Home screen -> big card "Record".
+  2. Browser asks for microphone permission (first time only).
+  3. Recording screen: big round red Record button, live timer
+     (00:00), live audio level / waveform so the user sees it's
+     hearing them. Buttons: Pause/Resume, Stop, Discard.
+  4. On Stop: the user can listen back to the take, rename it, then
+     press "Save & transcribe" (or "Discard").
+  5. The recorded file is uploaded to the same upload endpoint as
+     Option 1 (source = "recording"), and from here the flow is
+     identical: transcribing -> ready -> Transcript screen.
+  6. The original recorded audio file is kept on disk and can be
+     downloaded from the Transcript screen.
+
+4.3 Transcript screen (shared)
+  - Header: title (editable), date, duration, source (Upload/Record),
+    model used, Download audio, Export menu.
+  - Player bar: Play/Pause, -5 s / +5 s, waveform with progress,
+    current time / total time, speed (0.75x, 1x, 1.25x, 1.5x, 2x).
+  - Transcript body: the text, as clickable words, with the current
+    word highlighted while playing.
+  - Edit mode for words (see section 7).
+  - Save state indicator: "All changes saved" / "Saving...".
+
+4.4 Library screen
+  - List/grid of all recordings: title, date, duration, status chip,
+    first line of transcript.
+  - Search box (searches titles and transcript text).
+  - Click to open; menu: rename, re-transcribe, delete.
+
+
+---------------------------------------------------------------------
+5. FEATURE DETAILS
+---------------------------------------------------------------------
+
+5.1 Recording in the browser
+  - Use navigator.mediaDevices.getUserMedia({ audio: {
+        echoCancellation: true, noiseSuppression: true,
+        autoGainControl: true } })
+  - Use MediaRecorder. Pick the mime type with
+    MediaRecorder.isTypeSupported():
+        1st choice: "audio/webm;codecs=opus"  (Chrome, Edge, Firefox)
+        fallback  : "audio/mp4"               (Safari)
+  - recorder.start(1000) so chunks arrive every second (safer if the
+    tab crashes).
+  - Live level meter: Web Audio API AnalyserNode on the same stream.
+  - Max recording length: 2 hours (configurable); warn at 1 h 55 m.
+  - Stop all mic tracks after Stop so the browser's mic icon turns off.
+  - Note: webm files made by MediaRecorder often have no duration in
+    the header. The backend reads real duration with ffprobe (or uses
+    ElevenLabs' audio_duration_secs) and stores it.
+
+5.2 Uploading
+  - Max size: 500 MB (MAX_UPLOAD_MB in .env).
+  - Check type on the frontend (extension + MIME) AND on the backend
+    (extension + first bytes).
+  - Stream the file to disk; never load all of it into memory.
+  - File saved as storage/audio/<uuid>.<ext>. Original filename kept
+    in DB only.
+  - Compute SHA-256 of the file; if the same file was already
+    transcribed, offer to open the existing one instead of paying again.
+
+5.3 Transcription job
+  - Runs in the background (FastAPI BackgroundTasks is enough for a
+    local single-user app).
+  - Steps: set status=transcribing -> call ElevenLabs -> save raw JSON
+    -> save words -> set status=ready. On any error: status=failed +
+    error_message.
+  - Timeout: 15 minutes per request; 1 automatic retry on network
+    errors / HTTP 429 / 5xx with backoff.
+  - "Re-transcribe" button creates a NEW transcript version (old one
+    kept), so edits are never silently lost.
+
+5.4 Low-confidence words
+  - Words with logprob < -1.0 (tunable) get a soft dotted underline.
+  - Toggle in the toolbar: "Show uncertain words".
+  - Keyboard: N = jump to next uncertain word.
+
+5.5 Speakers (if diarize = true)
+  - Words grouped into paragraphs by speaker change or a pause
+    > 1.5 s.
+  - Each paragraph starts with a small speaker chip ("Speaker 1"),
+    renamable (e.g. "Nino", "Giorgi"); the name is saved.
+
+5.6 Export
+  - TXT (plain text, edited version)
+  - SRT and VTT subtitles (lines of max ~42 characters / 6 s, built
+    from word timings)
+  - JSON (words with timings)
+  - DOCX (later; not v1)
+
+5.7 Keyboard shortcuts (shown in a "?" help popover)
+  Space          Play / Pause (when not typing)
+  Left / Right   Back / forward 5 s
+  Enter / F2     Edit the selected/current word
+  Esc            Cancel editing
+  Ctrl+Z / Ctrl+Y  Undo / Redo
+  Tab            Save and move to next word while editing
+  N              Next uncertain word
+  Ctrl+F         Search in transcript
+
+
+---------------------------------------------------------------------
+6. SYNCED PLAYBACK AND WORD HIGHLIGHTING
+---------------------------------------------------------------------
+
+Data on the client: an array of word objects sorted by start_ms:
+  { id, position, text, startMs, endMs, type, speaker, logprob, edited }
+
+Playback: a single <audio> element (or wavesurfer's media element)
+loads GET /api/recordings/{id}/audio (supports HTTP Range so seeking
+works on long files).
+
+Highlight loop:
+  - On play, start a requestAnimationFrame loop (not 'timeupdate',
+    which only fires ~4 times a second and looks laggy).
+  - Each frame: t = audio.currentTime * 1000.
+  - Find the active word with binary search: the last word whose
+    startMs <= t. If t > that word's endMs and the gap is more than
+    300 ms, keep the last word highlighted lightly (pause state)
+    instead of jumping.
+  - Only re-render when the active word index changes (store index in
+    a ref; update React state only on change) so 10,000+ word
+    transcripts stay smooth.
+  - Skip "spacing" items when highlighting; they are rendered as plain
+    spaces.
+
+Visual states of a word:
+  - spoken (before current)  : normal text color
+  - current                  : highlight pill (accent background,
+                               slightly bold), smooth 120 ms transition
+  - upcoming                 : slightly muted text color (70% opacity)
+  - uncertain                : dotted underline (if toggle on)
+  - edited                   : tiny dot / subtle tint so you can see
+                               what was changed by hand
+
+Auto-scroll:
+  - Keep the current word around 35% from the top of the transcript
+    panel (smooth scroll).
+  - If the user scrolls manually, pause auto-scroll and show a small
+    floating button "Back to current word". Resume on click or after
+    the next seek.
+
+Click to seek: single click on a word -> audio.currentTime =
+startMs/1000 and play (if already playing) or just move highlight.
+
+Long transcripts (> 3,000 words): render paragraphs with
+virtualization (react-virtuoso) so the page stays fast.
+
+
+---------------------------------------------------------------------
+7. MANUAL WORD EDITING (KEEPING THE TIMINGS)
+---------------------------------------------------------------------
+
+Goal: you can replace a wrong word with the right one, and the
+highlighting still lines up afterwards.
+
+How editing works in the UI:
+  - Double-click a word (or select it and press Enter/F2) -> it turns
+    into a small inline text box with the same font, pre-filled.
+  - Enter or Tab = save; Esc = cancel.
+  - A small popover above the box shows the word's time range and a
+    "play this word" button (plays start..end once).
+  - The audio pauses while editing (setting: "pause while editing").
+
+Rules for keeping timings:
+  a) One word -> one word (most common: fixing spelling):
+     text changes, start_ms / end_ms stay exactly the same.
+  b) One word -> several words (user types a space, e.g. a word was
+     split wrong): the original time range is divided between the new
+     words in proportion to their character length. All new words are
+     saved with edited = 1.
+  c) Several words -> one word (merge): user selects a range of words
+     (shift+click) and chooses "Merge" or types a replacement. The new
+     word gets start of the first and end of the last.
+  d) Delete a word: the word is marked deleted (soft delete,
+     is_deleted = 1); its time is not given to neighbours. Hidden from
+     the text and exports, but can be restored with undo.
+  e) Insert a word (the model missed one): right-click between two
+     words -> "Insert word". It gets the gap between the two words; if
+     there is no gap, it takes the second half of the previous word's
+     time.
+  f) Advanced (optional in v1): drag the left/right edge of the
+     highlighted word on the waveform to fine-tune its start/end.
+
+Saving:
+  - Every edit is applied instantly in the UI (optimistic update) and
+    queued; the queue is sent to the backend debounced (800 ms) as one
+    PATCH with a list of operations.
+  - Undo/redo stack on the client (last 100 operations).
+  - Every edit is also logged in the word_edits table (who/when/
+    old/new), so the original AI text is never lost. The original AI
+    word is kept in words.original_text.
+  - "Show original AI text" toggle compares edited vs original
+    (changed words shown with strike-through original on hover).
+
+Ordering: words have an integer "position" with gaps of 1000
+(1000, 2000, 3000...) so inserts can take a middle value without
+renumbering. Renumber the whole transcript only if a gap runs out.
+
+
+---------------------------------------------------------------------
+8. DATABASE (MYSQL, LOCAL) - FULL SCHEMA
+---------------------------------------------------------------------
+
+IMPORTANT for Georgian: the database and every text column must use
+utf8mb4 (collation utf8mb4_unicode_ci or utf8mb4_0900_ai_ci).
+Georgian letters (U+10D0-U+10FF) are 3 bytes in UTF-8; utf8mb4 is the
+correct, future-proof choice. The connection string must also set
+charset=utf8mb4.
+
+Audio files are NOT stored in MySQL; they live on disk in
+storage/audio/ and the DB stores the path. (Keeps the DB small and
+playback fast.)
+
+-- ---------------------------------------------------------------
+CREATE DATABASE IF NOT EXISTS kartuli_scribe
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE kartuli_scribe;
+
+-- One row per audio item (uploaded or recorded)
+CREATE TABLE recordings (
+  id                 BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  public_id          CHAR(36)      NOT NULL UNIQUE,   -- UUID used in URLs
+  title              VARCHAR(255)  NOT NULL,
+  source             ENUM('upload','recording') NOT NULL,
+  original_filename  VARCHAR(255)  NULL,             -- null for recordings
+  storage_path       VARCHAR(500)  NOT NULL,         -- storage/audio/<uuid>.<ext>
+  mime_type          VARCHAR(100)  NOT NULL,
+  file_size_bytes    BIGINT UNSIGNED NOT NULL,
+  sha256             CHAR(64)      NOT NULL,
+  duration_ms        INT UNSIGNED  NULL,
+  status             ENUM('uploaded','transcribing','ready','failed')
+                                   NOT NULL DEFAULT 'uploaded',
+  error_message      TEXT          NULL,
+  active_transcript_id BIGINT UNSIGNED NULL,         -- current version shown
+  created_at         DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at         DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                                   ON UPDATE CURRENT_TIMESTAMP(3),
+  deleted_at         DATETIME(3)   NULL,             -- soft delete
+  INDEX idx_recordings_created (created_at),
+  INDEX idx_recordings_status (status),
+  INDEX idx_recordings_sha (sha256)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- One row per transcription run (re-transcribe = new row)
+CREATE TABLE transcripts (
+  id                   BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  recording_id         BIGINT UNSIGNED NOT NULL,
+  version              INT UNSIGNED NOT NULL DEFAULT 1,
+  provider             VARCHAR(50)  NOT NULL DEFAULT 'elevenlabs',
+  model_id             VARCHAR(50)  NOT NULL,          -- scribe_v3 / scribe_v2
+  language_code        VARCHAR(10)  NOT NULL DEFAULT 'ka',
+  language_probability DECIMAL(5,4) NULL,
+  provider_request_id  VARCHAR(100) NULL,              -- transcription_id
+  full_text            MEDIUMTEXT   NOT NULL,          -- AI text as received
+  raw_response         JSON         NULL,              -- full API JSON, for safety
+  word_count           INT UNSIGNED NOT NULL DEFAULT 0,
+  audio_duration_ms    INT UNSIGNED NULL,
+  cost_usd_estimate    DECIMAL(10,4) NULL,
+  created_at           DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at           DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                                    ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_transcript_version (recording_id, version),
+  CONSTRAINT fk_transcripts_recording FOREIGN KEY (recording_id)
+    REFERENCES recordings(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE recordings
+  ADD CONSTRAINT fk_recordings_active_transcript
+  FOREIGN KEY (active_transcript_id) REFERENCES transcripts(id)
+  ON DELETE SET NULL;
+
+-- Speakers found by diarization (renamable)
+CREATE TABLE speakers (
+  id             BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  transcript_id  BIGINT UNSIGNED NOT NULL,
+  provider_label VARCHAR(50)  NOT NULL,    -- e.g. speaker_0
+  display_name   VARCHAR(100) NOT NULL,    -- e.g. "Speaker 1" / "Nino"
+  color          CHAR(7)      NULL,        -- hex chip color
+  UNIQUE KEY uq_speaker (transcript_id, provider_label),
+  CONSTRAINT fk_speakers_transcript FOREIGN KEY (transcript_id)
+    REFERENCES transcripts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Every word (and spacing / audio event) with its timing
+CREATE TABLE words (
+  id             BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  transcript_id  BIGINT UNSIGNED NOT NULL,
+  position       INT UNSIGNED  NOT NULL,     -- 1000, 2000, ... (gaps for inserts)
+  type           ENUM('word','spacing','audio_event') NOT NULL DEFAULT 'word',
+  text           VARCHAR(255)  NOT NULL,     -- current (possibly edited) text
+  original_text  VARCHAR(255)  NULL,         -- AI text; null for inserted words
+  start_ms       INT UNSIGNED  NULL,
+  end_ms         INT UNSIGNED  NULL,
+  speaker_id     BIGINT UNSIGNED NULL,
+  logprob        FLOAT         NULL,
+  is_edited      TINYINT(1)    NOT NULL DEFAULT 0,
+  is_inserted    TINYINT(1)    NOT NULL DEFAULT 0,
+  is_deleted     TINYINT(1)    NOT NULL DEFAULT 0,
+  updated_at     DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                               ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_word_position (transcript_id, position),
+  INDEX idx_words_time (transcript_id, start_ms),
+  CONSTRAINT fk_words_transcript FOREIGN KEY (transcript_id)
+    REFERENCES transcripts(id) ON DELETE CASCADE,
+  CONSTRAINT fk_words_speaker FOREIGN KEY (speaker_id)
+    REFERENCES speakers(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Audit log of manual edits (never lose the original)
+CREATE TABLE word_edits (
+  id             BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  transcript_id  BIGINT UNSIGNED NOT NULL,
+  word_id        BIGINT UNSIGNED NULL,
+  operation      ENUM('replace','split','merge','insert','delete',
+                      'restore','retime') NOT NULL,
+  old_value      JSON NULL,     -- {text,start_ms,end_ms} or list for merge
+  new_value      JSON NULL,
+  created_at     DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_edits_transcript (transcript_id, created_at),
+  CONSTRAINT fk_edits_transcript FOREIGN KEY (transcript_id)
+    REFERENCES transcripts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Simple key/value app settings (theme, default speed, thresholds)
+CREATE TABLE app_settings (
+  setting_key    VARCHAR(100) PRIMARY KEY,
+  setting_value  JSON NOT NULL,
+  updated_at     DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                             ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Full-text search on transcripts (Library search)
+ALTER TABLE transcripts ADD FULLTEXT INDEX ft_transcripts_text (full_text)
+  WITH PARSER ngram;
+-- ---------------------------------------------------------------
+
+Notes:
+  - Use Alembic to create these tables (the SQL above is the target).
+  - The edited transcript text is always rebuilt from the words table
+    (ORDER BY position, is_deleted = 0); full_text keeps the AI text.
+    Optionally also store an "edited_text" cache column updated on
+    save, and search that instead.
+  - The ngram full-text parser works on Georgian (no spaces needed).
+    For small libraries a simple LIKE '%...%' is also fine.
+  - No users table in v1 (single-user, local). Add users + user_id
+    foreign keys later if you ever host it.
+
+
+---------------------------------------------------------------------
+9. BACKEND API (PYTHON / FASTAPI)
+---------------------------------------------------------------------
+
+Base URL: http://localhost:8000/api
+All JSON is UTF-8. Times in milliseconds. IDs in URLs are public_id
+(UUID).
+
+Recordings
+  POST   /recordings
+         multipart: file, title (optional), source ('upload'|'recording')
+         -> 201 { id, title, status: 'transcribing', ... }
+         Saves file, creates row, starts transcription in background.
+
+  GET    /recordings?search=&status=&page=&page_size=
+         -> { items: [...], total }
+
+  GET    /recordings/{id}
+         -> recording + status + active transcript summary
+
+  PATCH  /recordings/{id}            { title }
+  DELETE /recordings/{id}            soft delete (+ delete file after
+                                     30 days, or immediately with
+                                     ?hard=true)
+
+  GET    /recordings/{id}/status     -> { status, error_message }
+         (polled every 2 s while transcribing)
+  GET    /recordings/{id}/events     (optional) Server-Sent Events
+                                     stream of status changes
+
+  GET    /recordings/{id}/audio      streams the audio file, supports
+                                     HTTP Range (206) for seeking
+
+  POST   /recordings/{id}/transcribe { model_id? }
+         re-transcribe -> new transcript version
+
+Transcripts
+  GET    /recordings/{id}/transcript
+         -> { transcript: {...}, speakers: [...], words: [...] }
+         words: [{ id, position, type, text, original_text, start_ms,
+                   end_ms, speaker_id, logprob, is_edited,
+                   is_inserted, is_deleted }]
+
+  PATCH  /transcripts/{tid}/words
+         body: { operations: [
+           { op: "replace", word_id, text },
+           { op: "split",   word_id, texts: ["...", "..."] },
+           { op: "merge",   word_ids: [..], text },
+           { op: "insert",  after_word_id, text, start_ms?, end_ms? },
+           { op: "delete",  word_id },
+           { op: "restore", word_id },
+           { op: "retime",  word_id, start_ms, end_ms }
+         ] }
+         -> updated words (affected ones) + new positions
+         Runs in one DB transaction; writes word_edits rows. Timing
+         rules from section 7 are applied on the SERVER too (the
+         server is the source of truth).
+
+  PATCH  /transcripts/{tid}/speakers/{sid}   { display_name, color }
+
+  GET    /transcripts/{tid}/export?format=txt|srt|vtt|json
+         -> file download (Content-Disposition), UTF-8 with BOM for
+            txt/srt so Windows Notepad shows Georgian correctly.
+
+Misc
+  GET    /health                     -> { db: ok, elevenlabs_key: set }
+  GET    /settings / PUT /settings
+
+Errors: always { "error": { "code": "...", "message": "..." } } with a
+proper HTTP status (400, 404, 413 too large, 415 bad type, 422, 502
+provider error).
+
+Backend modules:
+  app/main.py               FastAPI app, CORS (allow http://localhost:5173)
+  app/config.py             settings from .env (pydantic-settings)
+  app/db.py                 engine/session (charset=utf8mb4)
+  app/models.py             SQLAlchemy models (section 8)
+  app/schemas.py            Pydantic request/response models
+  app/routers/recordings.py
+  app/routers/transcripts.py
+  app/services/storage.py   save/stream/delete files, sha256
+  app/services/stt_elevenlabs.py   calls Scribe, maps response -> rows
+  app/services/word_ops.py  replace/split/merge/insert/delete logic
+  app/services/export.py    txt/srt/vtt/json builders
+  app/services/audio.py     duration via ffprobe/mutagen
+  tests/                    pytest: word_ops, export, API (with a
+                            mocked ElevenLabs response)
+
+
+---------------------------------------------------------------------
+10. FRONTEND (REACT + VITE) - STRUCTURE AND COMPONENTS
+---------------------------------------------------------------------
+
+Routes
+  /                    Home: two big choice cards (Upload / Record) +
+                       recent items
+  /record              Recorder screen
+  /library             All recordings
+  /r/:id               Transcript screen (player + editor)
+
+Main components
+  AppShell             top bar (logo, Library, theme toggle, help ?)
+  ChoiceCard           big Upload / Record cards on Home
+  UploadDropzone       drag & drop, progress bar, type/size checks
+  Recorder             mic permission, timer, level meter, controls,
+                       review take, save/discard
+  LevelMeter           animated bars from AnalyserNode
+  TranscribingState    elegant progress animation + tip text
+  PlayerBar            play/pause, skip, speed, time, Waveform
+  Waveform             wavesurfer.js; click/drag to seek; shows
+                       current word region
+  TranscriptView       paragraphs -> WordToken list; auto-scroll;
+                       "Back to current word" button
+  WordToken            one word span: states (current, spoken,
+                       upcoming, uncertain, edited); click = seek,
+                       double-click = edit
+  WordEditor           inline input + popover (time range, play word)
+  SpeakerChip          speaker name, rename inline
+  Toolbar              uncertain-words toggle, original-text toggle,
+                       undo/redo, export menu, search
+  SaveIndicator        "Saving..." / "All changes saved"
+  ShortcutsHelp        keyboard shortcuts popover
+  Toasts               small notifications (errors, saved, exported)
+
+State
+  - Server data via React Query (recording, transcript, words).
+  - Player state in zustand: isPlaying, currentTimeMs (ref-based),
+    activeWordIndex, playbackRate, autoScroll.
+  - Editor state in zustand: selection, editingWordId, undoStack,
+    redoStack, pendingOps (debounced PATCH queue).
+
+Vite config: dev server on 5173, proxy /api -> http://localhost:8000
+so no CORS issues in development.
+
+
+---------------------------------------------------------------------
+11. DESIGN SYSTEM - PREMIUM, SIMPLE, INTERACTIVE, EASY TO READ
+---------------------------------------------------------------------
+
+Feel: calm, focused, "a quiet studio". Lots of space, one accent
+color, soft depth, smooth motion. The transcript text is the hero;
+everything else stays out of its way.
+
+11.1 Typography (Georgian first)
+  - Main UI + transcript font: "Noto Sans Georgian" (Google Fonts,
+    variable weight) - excellent Georgian glyphs, clean and modern.
+    Alternative: "FiraGO" (great Georgian support, slightly more
+    character).
+  - Latin text falls back to "Inter".
+  - Transcript text: 20 px (user can change 16-28 px), line-height
+    1.8, max line width ~70 characters (about 720 px) for easy
+    reading.
+  - UI text: 14-15 px. Headings: 600 weight, slight negative letter-
+    spacing on large sizes.
+  - Numbers/timers: tabular figures (font-variant-numeric:
+    tabular-nums) so the timer doesn't jitter.
+  - Georgian has no capital letters: never use text-transform:
+    uppercase for Georgian labels; use weight and size for hierarchy.
+
+11.2 Colors (CSS variables; light + dark themes, dark by default)
+  Dark theme
+    --bg            #0E0F13   (near-black, slightly blue)
+    --surface       #16181F   (cards, panels)
+    --surface-2     #1E212A   (hover, inputs)
+    --border        #2A2E39
+    --text          #ECEDF1
+    --text-muted    #9097A6
+    --accent        #7C6CFF   (soft violet - buttons, current word)
+    --accent-soft   rgba(124,108,255,0.18)  (current-word pill bg)
+    --record        #FF4D5E   (record button only)
+    --success       #3DD68C
+    --warning       #F5B544   (uncertain-word underline)
+  Light theme
+    --bg #F7F7FA, --surface #FFFFFF, --surface-2 #F0F1F5,
+    --border #E3E5EC, --text #14161C, --text-muted #5E6573,
+    --accent #5B4BFF, --accent-soft rgba(91,75,255,0.12)
+  All text must meet WCAG AA contrast (4.5:1).
+
+11.3 Shape, depth, spacing
+  - Radius: 14 px cards, 10 px buttons/inputs, 999 px pills.
+  - Shadows: very soft, large blur (0 10px 30px rgba(0,0,0,0.25) in
+    dark). Optional subtle glass effect on the player bar
+    (backdrop-filter: blur(16px), semi-transparent surface).
+  - 8 px spacing grid. Generous padding (24-32 px in panels).
+
+11.4 Layouts
+  Home
+    - Centered headline: "Georgian speech to text" + one-line subtext.
+    - Two large side-by-side cards (stack on mobile):
+        [ Upload audio ]   cloud-upload icon, "mp3, wav, m4a..."
+        [ Record ]         mic icon with soft pulsing ring
+    - Below: "Recent" list of last 5 items.
+  Recorder
+    - Huge centered round record button (red, gentle pulse while
+      recording), big timer under it, live level meter bars around /
+      under it. Pause, Stop, Discard as quiet secondary buttons.
+  Transcript screen
+    - Top: title + meta row + actions (Export, Download audio).
+    - Center: transcript column (max 720 px) - the reading area.
+    - Bottom: sticky player bar with waveform (full width).
+    - Optional right side panel (collapsible): speakers, edit history,
+      uncertain words list.
+
+11.5 Interaction and motion (framer-motion, 150-250 ms, ease-out)
+  - Current word: pill background slides/fades in (120 ms); never
+    makes text jump (use padding + negative margin or box-shadow so
+    layout doesn't shift).
+  - Hover on a word: faint background + pointer cursor + tooltip with
+    timestamp after 600 ms.
+  - Buttons: slight scale (0.97) on press.
+  - Upload: dropzone border glows accent when a file is dragged over.
+  - Transcribing: animated soft waveform / shimmer skeleton of text
+    lines, with status text ("Uploading", "Listening...",
+    "Almost done").
+  - Saved edits: word briefly flashes success color.
+  - Respect prefers-reduced-motion (turn animations off).
+
+11.6 Accessibility
+  - Everything works by keyboard (section 5.7); visible focus rings
+    (2 px accent outline).
+  - aria-live="polite" region announces status changes
+    ("Transcription ready").
+  - Buttons have labels/tooltips; icon-only buttons have aria-label.
+  - Do not rely on color alone: uncertain = underline, edited = dot.
+
+11.7 UI language
+  - Interface available in Georgian and English (simple i18n JSON
+    files; Georgian default). Start with English strings in code and
+    a ka.json translation file.
+
+
+---------------------------------------------------------------------
+12. PROJECT FOLDER LAYOUT  (inside C:\Users\alcatras\IdeaProjects\SmenX)
+---------------------------------------------------------------------
+
+SmenX/
+  APP_SPEC.txt                 <- this file
+  README.md
+  backend/
+    app/
+      main.py
+      config.py
+      db.py
+      models.py
+      schemas.py
+      routers/
+        recordings.py
+        transcripts.py
+      services/
+        storage.py
+        stt_elevenlabs.py
+        word_ops.py
+        export.py
+        audio.py
+    alembic/
+    alembic.ini
+    tests/
+    requirements.txt
+    .env.example
+    .env                       (not committed)
+  frontend/
+    index.html
+    vite.config.ts
+    package.json
+    src/
+      main.tsx
+      App.tsx
+      api/            (fetch client + React Query hooks)
+      pages/          Home.tsx, Record.tsx, Library.tsx, Transcript.tsx
+      components/     (section 10)
+      stores/         playerStore.ts, editorStore.ts
+      lib/            timing.ts (binary search, split/merge timing),
+                      format.ts (time formatting), export helpers
+      styles/         tokens.css, globals.css
+      i18n/           en.json, ka.json
+  storage/
+    audio/                     (audio files; not committed)
+  .gitignore                   (.env, storage/, node_modules/, venv/)
+
+
+---------------------------------------------------------------------
+13. CONFIGURATION (.env in backend/)
+---------------------------------------------------------------------
+
+ELEVENLABS_API_KEY=your_key_here
+ELEVENLABS_STT_MODEL=scribe_v3          # or scribe_v2
+STT_LANGUAGE=ka
+STT_DIARIZE=true
+DATABASE_URL=mysql+pymysql://scribe:password@localhost:3306/kartuli_scribe?charset=utf8mb4
+STORAGE_DIR=../storage/audio
+MAX_UPLOAD_MB=500
+MAX_RECORDING_MINUTES=120
+UNCERTAIN_LOGPROB_THRESHOLD=-1.0
+CORS_ORIGINS=http://localhost:5173
+
+
+---------------------------------------------------------------------
+14. LOCAL SETUP ON WINDOWS
+---------------------------------------------------------------------
+
+Install once:
+  - Python 3.12+       (python.org, tick "Add to PATH")
+  - Node.js 20 LTS+    (nodejs.org)
+  - MySQL 8 Community Server + MySQL Workbench (dev.mysql.com)
+  - ffmpeg (optional, recommended): winget install Gyan.FFmpeg
+  - ElevenLabs account -> API key (elevenlabs.io -> Developers ->
+    API Keys). Free plan is fine to start.
+
+Database:
+  In MySQL Workbench or the mysql shell:
+    CREATE DATABASE kartuli_scribe CHARACTER SET utf8mb4
+      COLLATE utf8mb4_unicode_ci;
+    CREATE USER 'scribe'@'localhost' IDENTIFIED BY 'password';
+    GRANT ALL PRIVILEGES ON kartuli_scribe.* TO 'scribe'@'localhost';
+
+Backend (PowerShell):
+  cd backend
+  python -m venv venv
+  .\venv\Scripts\Activate.ps1
+  pip install -r requirements.txt
+  copy .env.example .env      (then put your API key in .env)
+  alembic upgrade head
+  uvicorn app.main:app --reload --port 8000
+  -> API docs at http://localhost:8000/docs
+
+Frontend (second PowerShell window):
+  cd frontend
+  npm install
+  npm run dev
+  -> open http://localhost:5173
+
+Microphone note: browsers allow the mic on http://localhost without
+HTTPS. If you ever open it from another device on the network, you
+need HTTPS.
+
+
+---------------------------------------------------------------------
+15. ERROR HANDLING AND EDGE CASES
+---------------------------------------------------------------------
+
+  - Mic permission denied -> friendly screen explaining how to allow
+    it in the browser, plus "Upload a file instead" button.
+  - No microphone found -> same, with message.
+  - Recording silent (level ~0 for 10 s) -> gentle warning "We can't
+    hear you - check your mic".
+  - File too large / wrong type -> clear message before upload starts.
+  - ElevenLabs errors:
+      401 -> "API key missing or wrong" (check .env)
+      402/quota -> "Out of ElevenLabs credits"
+      422 -> show validation message
+      429/5xx -> automatic retry once, then status=failed with
+                 "Try again" button
+  - Empty result (no speech) -> status=ready with an empty state "No
+    speech found in this audio".
+  - Words with null start/end -> give them the end of the previous
+    word as start and end (zero length) so ordering stays valid.
+  - Browser closed during transcription -> job continues on the
+    backend; status is correct when you come back.
+  - Backend restarted during transcription -> on startup, any
+    recording stuck in 'transcribing' for > 30 min is set to 'failed'
+    with "Interrupted - try again".
+  - Unsaved edits when leaving the page -> flush the queue; if offline,
+    warn with beforeunload.
+  - Safari records audio/mp4: backend must accept .mp4/.m4a.
+
+
+---------------------------------------------------------------------
+16. SECURITY AND PRIVACY
+---------------------------------------------------------------------
+
+  - API key only in backend/.env; .env is in .gitignore.
+  - Backend listens on 127.0.0.1 only (local app).
+  - File names from users are never used as paths (UUID names only).
+  - Validate MIME + extension + size on the backend.
+  - Audio is sent to ElevenLabs for transcription (their servers).
+    Mention this in a small "About / Privacy" note in the app.
+    Zero-retention mode exists but is for ElevenLabs enterprise plans.
+  - Parameterized queries only (SQLAlchemy handles this).
+
+
+---------------------------------------------------------------------
+17. COSTS
+---------------------------------------------------------------------
+
+  - ElevenLabs Scribe batch: about $0.20 per hour of audio (v2 and v3
+    same price; check https://elevenlabs.io/pricing/api for current
+    numbers). 10 hours of audio ~ $2.
+  - Free plan has a small monthly allowance - enough for testing.
+  - Store a cost estimate per transcript (duration_hours * rate) and
+    show a total in Settings.
+  - Duplicate detection (sha256) avoids paying twice for the same file.
+  - Everything else (MySQL, Python, React) is free and local.
+
+
+---------------------------------------------------------------------
+18. BUILD MILESTONES
+---------------------------------------------------------------------
+
+M1  Skeleton         backend + frontend projects, DB + migrations,
+                     /health, design tokens, AppShell.
+M2  Upload + STT     upload endpoint, storage, ElevenLabs service,
+                     background job, status polling, words saved.
+M3  Player + sync    audio streaming with Range, PlayerBar, Waveform,
+                     TranscriptView with highlighting, click-to-seek,
+                     auto-scroll.
+M4  Recording        Recorder screen, MediaRecorder, level meter,
+                     review take, upload via same endpoint.
+M5  Editing          inline replace, split, merge, insert, delete,
+                     undo/redo, debounced save, edit log, original
+                     text toggle.
+M6  Library + export Library page, search, rename/delete, TXT/SRT/
+                     VTT/JSON export.
+M7  Polish           animations, uncertain words, speakers, keyboard
+                     shortcuts, Georgian UI strings, error states,
+                     light theme, tests.
+
+
+---------------------------------------------------------------------
+19. ACCEPTANCE CHECKLIST (DEFINITION OF DONE)
+---------------------------------------------------------------------
+
+  [ ] Upload a Georgian mp3 -> transcript appears with Georgian text.
+  [ ] Record 30 s in the browser -> the audio file is saved on disk and
+      can be downloaded and played back.
+  [ ] The recorded audio is transcribed the same way as an upload.
+  [ ] Press Play: the current word is highlighted and follows the
+      voice with no visible lag; view scrolls along.
+  [ ] Click a word -> audio jumps to it.
+  [ ] Double-click a word, change it, press Enter -> it's saved; reload
+      page -> the change is still there and highlighting still lines
+      up for that word.
+  [ ] Split one word into two and merge two into one -> highlighting
+      stays correct.
+  [ ] Undo/redo works for all edit types.
+  [ ] Georgian text shows correctly everywhere: UI, DB (Workbench),
+      exports (open SRT/TXT in Notepad).
+  [ ] Export SRT plays correctly as subtitles in VLC with the audio.
+  [ ] App works in Chrome, Edge and Firefox; recording works in Safari.
+  [ ] Wrong API key / no credits / no mic all show clear messages.
+  [ ] 1-hour audio file: transcript loads and scrolls smoothly.
+
+
+---------------------------------------------------------------------
+20. LATER IDEAS (NOT IN V1)
+---------------------------------------------------------------------
+
+  - Live transcription while recording (ElevenLabs Scribe Realtime /
+    "v3 Live", ~$0.22/hour, over WebSocket) - text appears as you
+    speak.
+  - Keyterms list (names, places, jargon) sent with each request for
+    better accuracy (the API supports up to 1000 "keyterms").
+  - AI summary / key points of a transcript.
+  - DOCX / PDF export.
+  - Compare providers: add Tembra or ASR.GE as a second engine if they
+    publish an API (provider column is already in the schema).
+  - User accounts and hosting online (add users table, auth, HTTPS,
+    S3-style storage).
+  - Find & replace across a whole transcript.
+
+=====================================================================
+END OF SPEC
+=====================================================================
