@@ -481,3 +481,45 @@ def generate_json(model_id: str, system: str, prompt: str, schema: dict, tempera
     if p == "gemini":
         return _gemini_generate_json(_bare(model_id), system, prompt, schema, temperature)
     return _oa_generate_json(p, _bare(model_id), system, prompt, schema, temperature)
+
+
+# ------------------------------------------------------------------ AI answerer
+
+ANSWER_SYSTEM = """You are the voice/chat assistant of a business and you answer its clients.
+Everything you know about the business is below. Use ONLY these facts for prices, services, hours,
+addresses and policies. If the answer is not in the business info, say politely that you will check
+and get back to them (or offer to connect them with a staff member). Never invent facts.
+Reply in the same language the client speaks (usually Georgian), in a short, natural, spoken style
+(1-3 sentences), friendly and professional. Do not repeat the greeting in every reply.
+
+BUSINESS INFO:
+{business}"""
+
+ANSWER_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"replies": {"type": "ARRAY", "items": {"type": "STRING"}}},
+    "required": ["replies"],
+}
+
+
+def answer_turns(model_id: str, turns: list[dict], business: str, greeting: str = "") -> list[str]:
+    """turns: [{speaker, text}] in order. Returns one AI reply per turn."""
+    system = ANSWER_SYSTEM.format(business=business.strip() or "(no business info was given yet)")
+    out: list[str] = []
+    batch_size = 25 if provider_of(model_id) == "gemini" else 10
+    history = (f"AI (opening): {greeting}\n" if greeting else "")
+    for start in range(0, len(turns), batch_size):
+        batch = turns[start : start + batch_size]
+        listing = "\n".join(f"{i}: [{t.get('speaker') or 'Client'}] {t['text']}" for i, t in enumerate(batch))
+        prompt = (
+            (f"Conversation so far (for context):\n{history[-6000:]}\n\n" if history else "")
+            + f"Client turns to answer ({len(batch)}). Return exactly {len(batch)} replies, one per turn, in order. "
+            "Each reply should make sense as the next thing the AI says after that turn.\n" + listing
+        )
+        res = generate_json(model_id, system, prompt, ANSWER_SCHEMA, temperature=0.4).get("replies", [])
+        res = [str(x).strip() for x in res][: len(batch)]
+        res += [""] * (len(batch) - len(res))
+        out += res
+        for t, r in zip(batch, res):
+            history += f"Client: {t['text']}\nAI: {r}\n"
+    return out

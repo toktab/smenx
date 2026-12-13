@@ -183,3 +183,17 @@ class Translation(Base):
     source_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class AiAnswer(Base):
+    """What the AI answerer would reply to each client turn of a transcript (cached)."""
+
+    __tablename__ = "ai_answers"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    transcript_id: Mapped[int] = mapped_column(BigId, ForeignKey("transcripts.id", ondelete="CASCADE"), nullable=False, unique=True)
+    model_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    content: Mapped[dict | None] = mapped_column(JSON)
+    source_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now(), onupdate=func.now())

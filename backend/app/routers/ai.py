@@ -254,7 +254,7 @@ def _source(db: Session, tid: int) -> tuple[list[dict], str]:
         for w in rows
     ]
     paras = [
-        {"speaker": p[0].speaker, "start_ms": p[0].start_ms, "source": " ".join(w.text for w in p)}
+        {"speaker": p[0].speaker, "start_ms": p[0].start_ms, "end_ms": max((w.end_ms or 0) for w in p), "source": " ".join(w.text for w in p)}
         for p in paragraphs(visible(words))
     ]
     h = hashlib.sha256("\n".join(p["source"] for p in paras).encode("utf-8")).hexdigest()
