@@ -10,8 +10,22 @@ import { useSettings } from "../stores/settingsStore";
 import { useVerify } from "../stores/verifyStore";
 import { toast } from "./Toasts";
 
-/** Toolbar button + status strip for the AI verify mode. */
-export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number) => void }) {
+/** Toolbar toggle for verify mode. */
+export function VerifyButton() {
+  const t = useT();
+  const active = useVerify((s) => s.active);
+  const count = useVerify((s) => s.byWord.size);
+  return (
+    <button className={clsx("tb-btn", active && "tb-on")} onClick={() => useVerify.getState().setActive(!active)} aria-pressed={active} title={t("verify.title")}>
+      <ShieldCheck size={15} />
+      <span className="hidden md:inline">{t("verify.button")}</span>
+      {count > 0 && <span className="tb-badge bg-warning/20 text-warning">{count}</span>}
+    </button>
+  );
+}
+
+/** Status strip for verify mode. Lives in the page flow (under the toolbar), so it never covers the text. */
+export function VerifyStrip({ tid, onJump }: { tid: number; onJump: (index: number) => void }) {
   const t = useT();
   const active = useVerify((s) => s.active);
   const byWord = useVerify((s) => s.byWord);
@@ -42,15 +56,14 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
     run.reset();
   };
   useEffect(() => () => ctrl.current?.abort(), []);
-  const toggle = () => {
-    const next = !active;
-    useVerify.getState().setActive(next);
-    // first time on: run the check unless this transcript was already checked
-    if (next && !ran.current && !flags.data?.checked_at) {
+  // first time verify mode is turned on: run the check unless this transcript was already checked
+  useEffect(() => {
+    if (active && !ran.current && flags.isSuccess && !flags.data?.checked_at) {
       ran.current = true;
       start();
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, flags.isSuccess]);
 
   const open = [...byWord.values()];
   const red = open.filter((f) => f.level === "red").length;
@@ -69,37 +82,29 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
   };
 
   return (
-    <>
-      <button
-        className={clsx("btn h-8 px-2.5 text-[13px]", active ? "border-transparent bg-accent-soft text-accent" : "btn-ghost text-muted")}
-        onClick={toggle}
-        aria-pressed={active}
-        title={t("verify.title")}
-      >
-        <ShieldCheck size={15} />
-        <span className="hidden sm:inline">{t("verify.button")}</span>
-        {!active && open.length > 0 && <span className="rounded-full bg-warning/20 px-1.5 text-[11px] text-warning">{open.length}</span>}
-      </button>
-      <AnimatePresence>
-        {active && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="absolute inset-x-0 top-full z-20 overflow-hidden border-b border-border bg-surface/95 backdrop-blur"
-          >
-            <div className={clsx("flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 text-[13px]", run.isPending && "verify-scan")}>
+    <AnimatePresence initial={false}>
+      {active && (
+        <motion.div
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: "auto" }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={{ duration: 0.18, ease: "easeOut" }}
+          className="overflow-hidden"
+        >
+          <div className="mx-auto max-w-6xl px-4 pb-3 sm:px-6">
+            <div
+              className={clsx(
+                "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-accent/25 bg-accent-soft/40 px-3 py-2 text-[13px]",
+                run.isPending && "verify-scan",
+              )}
+            >
               <span className="flex items-center gap-1.5 font-medium">
                 <Sparkles size={14} className="text-accent" /> {t("verify.title")}
               </span>
               {run.isPending ? (
                 <span className="flex items-center gap-2 text-muted">
                   <Loader2 size={14} className="animate-spin" /> {t("verify.running")}
-                  <span className="hidden text-xs md:inline">{t("verify.runningHint")}</span>
                 </span>
-              ) : null}
-              {run.isPending ? (
-                <SlowNotice compact running={run.isPending} onCancel={cancel} onRetry={(m) => start(m)} />
               ) : flags.data?.checked_at || run.isSuccess ? (
                 open.length ? (
                   <>
@@ -107,7 +112,7 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
                       <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-danger" /> {red} · {t("verify.red")}</span>
                       <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-warning" /> {yellow} · {t("verify.yellow")}</span>
                     </span>
-                    <button className="btn btn-ghost h-7 px-2 text-[13px]" onClick={next}>
+                    <button className="tb-btn" onClick={next}>
                       {t("verify.next")} <ChevronRight size={14} />
                     </button>
                   </>
@@ -117,19 +122,20 @@ export function VerifyBar({ tid, onJump }: { tid: number; onJump: (index: number
                   </span>
                 )
               ) : null}
-              <span className="ml-auto flex items-center gap-2">
-                <button className="btn btn-ghost h-7 px-2 text-[13px]" disabled={run.isPending} onClick={() => start()}>
+              {run.isPending && <SlowNotice compact running={run.isPending} onCancel={cancel} onRetry={(m) => start(m)} />}
+              <span className="ml-auto flex items-center gap-1">
+                <button className="tb-btn" disabled={run.isPending} onClick={() => start()}>
                   {t("verify.recheck")}
                 </button>
-                <button className="btn btn-ghost btn-icon h-7 w-7" onClick={() => useVerify.getState().setActive(false)} title={t("verify.exit")} aria-label={t("verify.exit")}>
+                <button className="tb-btn tb-icon" onClick={() => useVerify.getState().setActive(false)} title={t("verify.exit")} aria-label={t("verify.exit")}>
                   <X size={14} />
                 </button>
               </span>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 

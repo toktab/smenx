@@ -24,18 +24,24 @@ export function SaveIndicator() {
   );
 }
 
-function Toggle({ on, onClick, label, icon }: { on: boolean; onClick: () => void; label: string; icon: React.ReactNode }) {
+/** Pill-shaped toggle used across the transcript toolbar. Fixed size, so nothing moves when it changes. */
+export function Toggle({ on, onClick, label, short, icon }: { on: boolean; onClick: () => void; label: string; short?: string; icon: React.ReactNode }) {
   return (
     <button
-      className={clsx("btn h-8 px-2.5 text-[13px]", on ? "border-transparent bg-accent-soft text-accent" : "btn-ghost text-muted")}
+      className={clsx("tb-btn", on && "tb-on")}
       onClick={onClick}
       aria-pressed={on}
+      aria-label={label}
       title={label}
     >
       {icon}
-      <span className="hidden lg:inline">{label}</span>
+      <span className="hidden whitespace-nowrap md:inline">{short ?? label}</span>
     </button>
   );
+}
+
+export function Sep() {
+  return <span className="mx-0.5 h-5 w-px shrink-0 bg-border" aria-hidden />;
 }
 
 export function SearchBar({ onJump }: { onJump: (index: number) => void }) {
@@ -96,35 +102,41 @@ export function Toolbar({ onNextUncertain, onJump }: { onNextUncertain: () => vo
   const sel = selectedRange(words, selection);
   const searchOpen = useSearch((x) => x.open);
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      <Toggle on={s.show_uncertain} onClick={() => s.set({ show_uncertain: !s.show_uncertain })} label={t("tr.uncertain")} icon={<span className="text-[13px] font-semibold underline decoration-dotted decoration-2 underline-offset-4" style={{ textDecorationColor: "var(--warning)" }}>ა</span>} />
-      {s.show_uncertain && (
-        <button className="btn btn-ghost btn-icon h-8 w-8 text-muted" onClick={onNextUncertain} title={`${t("tr.nextUncertain")} (N)`} aria-label={t("tr.nextUncertain")}>
+    <div className="flex shrink-0 items-center gap-1">
+      <div className="tb-group">
+        <Toggle
+          on={s.show_uncertain}
+          onClick={() => s.set({ show_uncertain: !s.show_uncertain })}
+          label={t("tr.uncertain")}
+          short={t("tr.uncertainShort")}
+          icon={<span className="text-[13px] font-semibold underline decoration-dotted decoration-2 underline-offset-4" style={{ textDecorationColor: "var(--warning)" }}>ა</span>}
+        />
+        <button className="tb-btn tb-icon" disabled={!s.show_uncertain} onClick={onNextUncertain} title={`${t("tr.nextUncertain")} (N)`} aria-label={t("tr.nextUncertain")}>
           <SkipForward size={15} />
         </button>
-      )}
-      <Toggle on={s.show_original} onClick={() => s.set({ show_original: !s.show_original })} label={t("tr.original")} icon={<Eye size={15} />} />
-      <span className="mx-1 h-5 w-px bg-line" />
-      <button className="btn btn-ghost btn-icon h-8 w-8" disabled={!canUndo} onClick={() => useEditor.getState().undo()} title={`${t("tr.undo")} (Ctrl+Z)`} aria-label={t("tr.undo")}>
+        <Toggle on={s.show_original} onClick={() => s.set({ show_original: !s.show_original })} label={t("tr.original")} short={t("tr.originalShort")} icon={<Eye size={15} />} />
+      </div>
+      <Sep />
+      <button className="tb-btn tb-icon" disabled={!canUndo} onClick={() => useEditor.getState().undo()} title={`${t("tr.undo")} (Ctrl+Z)`} aria-label={t("tr.undo")}>
         <Undo2 size={16} />
       </button>
-      <button className="btn btn-ghost btn-icon h-8 w-8" disabled={!canRedo} onClick={() => useEditor.getState().redo()} title={`${t("tr.redo")} (Ctrl+Y)`} aria-label={t("tr.redo")}>
+      <button className="tb-btn tb-icon" disabled={!canRedo} onClick={() => useEditor.getState().redo()} title={`${t("tr.redo")} (Ctrl+Y)`} aria-label={t("tr.redo")}>
         <Redo2 size={16} />
       </button>
       {sel.length > 1 && (
-        <button className="btn h-8 px-2.5 text-[13px]" onClick={() => beginEdit(words[sel[0]].id, sel.map((i) => words[i].id))} title={t("tr.selectedN", { n: sel.length })}>
+        <button className="tb-btn tb-on" onClick={() => beginEdit(words[sel[0]].id, sel.map((i) => words[i].id))} title={t("tr.selectedN", { n: sel.length })}>
           <ArrowDownToLine size={15} /> {t("tr.merge")} ({sel.length})
         </button>
       )}
-      <span className="mx-1 h-5 w-px bg-line" />
+      <Sep />
       {searchOpen ? (
         <SearchBar onJump={onJump} />
       ) : (
-        <button className="btn btn-ghost btn-icon h-8 w-8" onClick={() => useSearch.getState().set({ open: true })} title={`${t("tr.search")} (Ctrl+F)`} aria-label={t("tr.search")}>
+        <button className="tb-btn tb-icon" onClick={() => useSearch.getState().set({ open: true })} title={`${t("tr.search")} (Ctrl+F)`} aria-label={t("tr.search")}>
           <Search size={16} />
         </button>
       )}
-      <label className="ml-1 hidden items-center gap-2 text-xs text-muted xl:flex" title={t("tr.fontSize")}>
+      <label className="ml-1 hidden shrink-0 items-center gap-2 text-xs text-muted 2xl:flex" title={t("tr.fontSize")}>
         <span className="text-[11px]">A</span>
         <input type="range" min={16} max={28} value={s.font_size} onChange={(e) => s.set({ font_size: +e.target.value })} className="w-20" aria-label={t("tr.fontSize")} />
         <span className="text-[15px]">A</span>
