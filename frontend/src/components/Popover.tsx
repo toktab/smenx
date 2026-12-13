@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { createPortal } from "react-dom";
 
 /** Small click-to-open popover anchored to its trigger. Closes on outside click / Esc. */
 export function Popover({
@@ -20,9 +21,11 @@ export function Popover({
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    // a Modal opened from inside the popover is portalled to <body>: clicks/keys there must not close the popover
+    const inModal = (el: EventTarget | null) => !!(el as HTMLElement | null)?.closest?.("[data-modal]") || !!document.querySelector("[data-modal]");
+    const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && !inModal(e.target) && setOpen(false);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !inModal(e.target)) {
         e.stopPropagation();
         setOpen(false);
       }
@@ -64,10 +67,11 @@ export function Modal({ open, onClose, children, label, className }: { open: boo
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open, onClose]);
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
+          data-modal
           className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -88,6 +92,7 @@ export function Modal({ open, onClose, children, label, className }: { open: boo
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
