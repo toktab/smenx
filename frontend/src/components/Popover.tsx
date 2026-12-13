@@ -19,6 +19,18 @@ export function Popover({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const [maxH, setMaxH] = useState<number | undefined>();
+  // keep the menu inside the window: it scrolls instead of running off the bottom
+  useEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const r = ref.current?.getBoundingClientRect();
+      if (r) setMaxH(Math.max(160, window.innerHeight - r.bottom - 8 - 12));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     // a Modal opened from inside the popover is portalled to <body>: clicks/keys there must not close the popover
@@ -49,7 +61,8 @@ export function Popover({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.98 }}
             transition={{ duration: 0.15, ease: "easeOut" }}
-            className={clsx("menu absolute top-full mt-2", align === "right" ? "right-0" : "left-0", className)}
+            className={clsx("menu absolute top-full mt-2 overflow-y-auto overscroll-contain", align === "right" ? "right-0" : "left-0", className)}
+            style={{ maxHeight: maxH }}
             role="menu"
           >
             {children(() => setOpen(false))}
