@@ -197,3 +197,28 @@ class AiAnswer(Base):
     source_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class CallNote(Base):
+    """One phone call answered by the AI: who called, the conversation, and the AI-written note."""
+
+    __tablename__ = "call_notes"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    caller_number: Mapped[str | None] = mapped_column(String(40))
+    dialed_number: Mapped[str | None] = mapped_column(String(40))
+    started_at: Mapped[datetime | None] = mapped_column(Dt3)
+    ended_at: Mapped[datetime | None] = mapped_column(Dt3)
+    duration_s: Mapped[int | None] = mapped_column(Integer)
+    transcript: Mapped[list | None] = mapped_column(JSON)
+    # moments where the caller said a phone number (start/end in the recording, what was heard, human check)
+    numbers: Mapped[list | None] = mapped_column(JSON)
+    note: Mapped[dict | None] = mapped_column(JSON)
+    note_model: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")  # live | pending | done | failed
+    audio_path: Mapped[str | None] = mapped_column(String(500))  # file name in the storage folder
+    audio_bytes: Mapped[int | None] = mapped_column(BigId)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(Dt3, nullable=False, server_default=func.now(), onupdate=func.now())

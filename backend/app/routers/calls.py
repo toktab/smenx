@@ -1,0 +1,390 @@
+"""Phone calls answered by the AI and their AI-written notes.
+
+phone_agent creates the call when it starts (status "live"), updates it every few seconds while the
+call goes on (transcript + stereo recording: client left, AI right), and finishes it at the end.
+If the agent is killed mid-call, the call is finished here once it stops updating (STALE_AFTER_S).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..db import SessionLocal, get_db
+from ..errors import ApiError
+from ..models import AppSetting, CallNote
+from ..services import ai_llm as ai
+
+router = APIRouter(tags=["calls"])
+log = logging.getLogger("calls")
+
+STALE_AFTER_S = 90  # a live call with no update for this long is treated as ended (agent closed)
+MAX_AUDIO_BYTES = 300 * 1024 * 1024
+
+
+class Turn(BaseModel):
+    role: str = Field(pattern=r"^(client|ai)$")
+    text: str = Field(max_length=5000)
+    start: float | None = Field(default=None, ge=0)  # seconds from the start of the recording
+    end: float | None = Field(default=None, ge=0)
+    interrupted: bool = False  # the AI was cut off by the client
+    partial: bool = False  # still being said when this was saved
+    heard: str | None = Field(default=None, max_length=5000)  # speech recognition's words, when misheard words were fixed in text
+
+
+class NumberMoment(BaseModel):
+    """Where in the recording the caller said a phone number (sent by phone_agent, number_moments.py)."""
+
+    key: str = Field(max_length=40, pattern=r"^[A-Za-z0-9_-]+$")  # stable for the whole call
+    kind: str = Field(default="phone", pattern=r"^(phone|number)$")
+    start: float = Field(ge=0)  # seconds from the start of the recording
+    end: float = Field(ge=0)
+    heard: str = Field(default="", max_length=60)  # digits as heard, in the caller's groups: "599 37 10 12"
+    heard_text: str = Field(default="", max_length=500)  # the words speech recognition wrote
+    digits: int = Field(default=0, ge=0, le=40)
+    expected: int | None = Field(default=None, ge=0, le=40)  # digits a Georgian number of this kind has
+    status: str = Field(default="check", pattern=r"^(ok|incomplete|too_long|unclear|check)$")
+    confidence: float | None = Field(default=None, ge=0, le=1)  # speech recognition's least sure word
+    low_confidence: bool = False
+    timing: str = Field(default="words", pattern=r"^(words|segment|estimate)$")  # how exact start/end are
+
+
+class CallIn(BaseModel):
+    caller_number: str | None = Field(default=None, max_length=40)
+    dialed_number: str | None = Field(default=None, max_length=40)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None  # while live: the time of this update
+    transcript: list[Turn] = Field(default_factory=list, max_length=2000)
+    live: bool = False  # the call is still going on: save it, but write no note yet
+    numbers: list[NumberMoment] | None = Field(default=None, max_length=500)  # None: agent sent none, keep the old
+
+
+def _naive_utc(d: datetime | None) -> datetime | None:
+    if d is None:
+        return None
+    if d.tzinfo is not None:
+        d = d.astimezone(timezone.utc)
+    return d.replace(tzinfo=None)
+
+
+def _audio_file(c: CallNote):
+    return get_settings().storage_path / c.audio_path if c.audio_path else None
+
+
+def _out(c: CallNote, full: bool = True) -> dict:
+    d = {
+        "id": c.id,
+        "caller_number": c.caller_number,
+        "dialed_number": c.dialed_number,
+        "started_at": c.started_at.isoformat() if c.started_at else None,
+        "ended_at": c.ended_at.isoformat() if c.ended_at else None,
+        "duration_s": c.duration_s,
+        "status": c.status,
+        "error_message": c.error_message,
+        "note": c.note,
+        "note_model": c.note_model,
+        "is_read": c.is_read,
+        "has_audio": bool(c.audio_path),
+        "audio_bytes": c.audio_bytes,
+        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+    nums = c.numbers or []
+    d["numbers_count"] = len(nums)
+    d["numbers_open"] = sum(1 for n in nums if not n.get("verified"))  # not checked by a person yet
+    if full:
+        d["transcript"] = c.transcript or []
+        d["numbers"] = nums
+    return d
+
+
+_HUMAN_FIELDS = ("verified", "verified_at")
+
+
+def _merge_numbers(old: list[dict], new: list[NumberMoment]) -> list[dict]:
+    """The agent's newest markers, keeping what a person checked. A checked marker the agent no longer
+    sends (its words were joined into another one) is kept too, so a person's work is never lost."""
+    by_key = {n.get("key"): n for n in old}
+    out = []
+    for m in new:
+        d = m.model_dump()
+        prev = by_key.pop(m.key, None) or {}
+        d.update({k: prev[k] for k in _HUMAN_FIELDS if prev.get(k)})
+        out.append(d)
+    out += [n for n in by_key.values() if n.get("verified")]
+    out.sort(key=lambda n: n.get("start") or 0)
+    return out
+
+
+def _check_token(token: str | None):
+    want = get_settings().phone_agent_token
+    if want and not (token and secrets.compare_digest(token, want)):
+        raise ApiError(401, "bad_token", "Wrong or missing X-Agent-Token")
+
+
+def _note_lang(db: Session) -> str:
+    row = db.get(AppSetting, "language")
+    return row.setting_value if row and row.setting_value in ("ka", "en") else "ka"
+
+
+async def _summarize(cid: int, model: str | None = None) -> None:
+    """Writes the AI call note. Never raises: a failure is stored on the row so it can be retried."""
+    def load():
+        with SessionLocal() as db:
+            c = db.get(CallNote, cid)
+            if c is None:
+                return None
+            return (c.transcript or [], c.caller_number, c.started_at.isoformat() if c.started_at else None, _note_lang(db))
+
+    data = await asyncio.to_thread(load)
+    if data is None:
+        return
+    turns, caller, started, lang = data
+    note, err, used = None, None, None
+    if not any(t.get("role") == "client" and t.get("text") for t in turns):
+        note, used = {"summary": "", "category": "other", "sentiment": "neutral", "follow_up": False, "key_points": [], "empty": True}, None
+    else:
+        try:
+            if not model:
+                models = await asyncio.to_thread(ai.list_models)
+                model = ai.default_model(models)
+                if not model:
+                    raise ai.AIError("no_model", "No AI model available", 502)
+            note = await asyncio.to_thread(ai.summarize_call, model, turns, caller, started, lang)
+            used = model
+        except ai.AIError as e:
+            err = e.message
+        except Exception as e:  # noqa: BLE001
+            log.exception("call note failed")
+            err = f"{e.__class__.__name__}: {e}"
+
+    def save():
+        with SessionLocal() as db:
+            c = db.get(CallNote, cid)
+            if c is None or c.status == "live":  # the call went on meanwhile: the final update notes it again
+                return
+            if note is not None:
+                c.note, c.note_model, c.status, c.error_message = note, used, "done", None
+            else:
+                c.status, c.error_message = "failed", (err or "unknown error")[:2000]
+            db.commit()
+
+    await asyncio.to_thread(save)
+
+
+def _apply(c: CallNote, body: CallIn) -> None:
+    c.caller_number = body.caller_number
+    c.dialed_number = body.dialed_number
+    c.started_at = _naive_utc(body.started_at)
+    c.ended_at = _naive_utc(body.ended_at)
+    c.duration_s = max(0, int((c.ended_at - c.started_at).total_seconds())) if c.started_at and c.ended_at else None
+    c.transcript = [t.model_dump(exclude_defaults=True) | {"role": t.role, "text": t.text} for t in body.transcript]
+    if body.numbers is not None:
+        c.numbers = _merge_numbers(c.numbers or [], body.numbers)
+
+
+@router.post("/calls")
+async def create_call(body: CallIn, background: BackgroundTasks, x_agent_token: str | None = Header(default=None)):
+    """Saves the call at once. A finished call gets its AI note right after the response (pending -> done/failed)."""
+    _check_token(x_agent_token)
+
+    def add():
+        with SessionLocal() as db:
+            c = CallNote(status="live" if body.live else "pending")
+            _apply(c, body)
+            db.add(c)
+            db.commit()
+            return c.id
+
+    try:
+        cid = await asyncio.to_thread(add)
+    except Exception as e:  # noqa: BLE001
+        log.exception("could not save call")
+        if "call_notes" in str(e) and ("exist" in str(e).lower() or "1146" in str(e)):
+            raise ApiError(500, "db_not_updated", "The call_notes table is missing: close SmenX and start it again (it updates the database), or run setup.ps1")
+        raise
+    if not body.live:
+        background.add_task(_summarize, cid)
+    return {"id": cid, "status": "live" if body.live else "pending"}
+
+
+@router.put("/calls/{cid}")
+async def update_call(cid: int, body: CallIn, background: BackgroundTasks, x_agent_token: str | None = Header(default=None)):
+    """phone_agent: newer transcript of a call (live = still going on; live=false = the call ended)."""
+    _check_token(x_agent_token)
+
+    def save():
+        with SessionLocal() as db:
+            c = db.get(CallNote, cid)
+            if c is None:
+                raise ApiError(404, "not_found", "Call not found")
+            _apply(c, body)
+            c.status = "live" if body.live else "pending"
+            c.error_message = None
+            db.commit()
+
+    await asyncio.to_thread(save)
+    if not body.live:
+        background.add_task(_summarize, cid)
+    return {"id": cid, "status": "live" if body.live else "pending"}
+
+
+@router.put("/calls/{cid}/audio")
+async def put_call_audio(cid: int, request: Request, x_agent_token: str | None = Header(default=None)):
+    """phone_agent: the call's recording so far (Ogg Opus, stereo: client left, AI right). Replaces the old one."""
+    _check_token(x_agent_token)
+    with SessionLocal() as db:
+        if db.get(CallNote, cid) is None:
+            raise ApiError(404, "not_found", "Call not found")
+    name = f"call-{cid}.ogg"
+    target = get_settings().storage_path / name
+    tmp = target.with_suffix(".part")
+    size = 0
+    with open(tmp, "wb") as f:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_AUDIO_BYTES:
+                f.close()
+                tmp.unlink(missing_ok=True)
+                raise ApiError(413, "too_large", "Recording is too large")
+            f.write(chunk)
+    os.replace(tmp, target)  # the player never sees a half-written file
+
+    def save():
+        with SessionLocal() as db:
+            c = db.get(CallNote, cid)
+            if c is not None:
+                c.audio_path, c.audio_bytes = name, size
+                db.commit()
+
+    await asyncio.to_thread(save)
+    return {"ok": True, "bytes": size}
+
+
+@router.get("/calls/{cid}/audio")
+def get_call_audio(cid: int, db: Session = Depends(get_db)):
+    c = db.get(CallNote, cid)
+    f = _audio_file(c) if c else None
+    if f is None or not f.exists():
+        raise ApiError(404, "not_found", "This call has no recording")
+    # FileResponse answers Range requests, so the player can seek
+    return FileResponse(f, media_type="audio/ogg", headers={"Cache-Control": "no-cache"})
+
+
+def _finish_stale(db: Session, background: BackgroundTasks) -> None:
+    """Live calls whose agent stopped updating (window closed, PC crashed) are ended and noted."""
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=STALE_AFTER_S)
+    stale = db.scalars(select(CallNote).where(CallNote.status == "live")).all()
+    for c in stale:
+        last = c.ended_at or c.started_at
+        if last is None or last < cutoff:
+            c.status = "pending"
+            db.commit()
+            background.add_task(_summarize, c.id)
+
+
+@router.get("/calls")
+def list_calls(background: BackgroundTasks, page: int = 1, page_size: int = 30, db: Session = Depends(get_db)):
+    _finish_stale(db, background)
+    page_size = max(1, min(page_size, 200))
+    q = select(CallNote).order_by(CallNote.created_at.desc(), CallNote.id.desc())
+    total = db.scalar(select(func.count()).select_from(CallNote))
+    unread = db.scalar(select(func.count()).select_from(CallNote).where(CallNote.is_read.is_(False)))
+    rows = db.scalars(q.offset((max(page, 1) - 1) * page_size).limit(page_size)).all()
+    return {"items": [_out(c, full=False) for c in rows], "total": total, "unread": unread}
+
+
+@router.get("/calls/{cid}")
+def get_call(cid: int, background: BackgroundTasks, db: Session = Depends(get_db)):
+    _finish_stale(db, background)
+    c = db.get(CallNote, cid)
+    if c is None:
+        raise ApiError(404, "not_found", "Call not found")
+    return {"call": _out(c)}
+
+
+class CallPatch(BaseModel):
+    is_read: bool | None = None
+
+
+@router.patch("/calls/{cid}")
+def patch_call(cid: int, body: CallPatch, db: Session = Depends(get_db)):
+    c = db.get(CallNote, cid)
+    if c is None:
+        raise ApiError(404, "not_found", "Call not found")
+    if body.is_read is not None:
+        c.is_read = body.is_read
+    db.commit()
+    return {"call": _out(c)}
+
+
+class NumberCheck(BaseModel):
+    verified: str | None = Field(default=None, max_length=40)  # the right number; None or "" = not checked
+
+
+def _clean_number(raw: str) -> str:
+    """'+995 599-37-10-12' -> '+995 599 37 10 12': digits in the groups typed, one space between."""
+    s = re.sub(r"[\s\-().]+", " ", raw.strip()).strip()
+    if not re.fullmatch(r"\+?\d+(?: \d+)*", s):
+        raise ApiError(422, "bad_number", "Type the number with digits only (spaces are fine)")
+    if len(re.sub(r"\D", "", s)) < 3:
+        raise ApiError(422, "bad_number", "The number is too short")
+    return s
+
+
+@router.patch("/calls/{cid}/numbers/{key}")
+def check_number(cid: int, key: str, body: NumberCheck, db: Session = Depends(get_db)):
+    """A person listened to the moment and typed or confirmed the right number (or took the check back)."""
+    c = db.get(CallNote, cid)
+    if c is None:
+        raise ApiError(404, "not_found", "Call not found")
+    nums = [dict(n) for n in (c.numbers or [])]
+    m = next((n for n in nums if n.get("key") == key), None)
+    if m is None:
+        raise ApiError(404, "not_found", "This number moment is not in the call")
+    if body.verified and body.verified.strip():
+        m["verified"] = _clean_number(body.verified)
+        m["verified_at"] = datetime.now(timezone.utc).isoformat()
+    else:
+        m.pop("verified", None)
+        m.pop("verified_at", None)
+    c.numbers = nums  # a new list, so the JSON column is saved
+    db.commit()
+    return {"call": _out(c)}
+
+
+class SummarizeIn(BaseModel):
+    model: str | None = Field(default=None, max_length=100)
+
+
+@router.post("/calls/{cid}/summarize")
+async def resummarize(cid: int, body: SummarizeIn):
+    with SessionLocal() as db:
+        if db.get(CallNote, cid) is None:
+            raise ApiError(404, "not_found", "Call not found")
+    await _summarize(cid, body.model)
+    with SessionLocal() as db:
+        return {"call": _out(db.get(CallNote, cid))}
+
+
+@router.delete("/calls/{cid}")
+def delete_call(cid: int, db: Session = Depends(get_db)):
+    c = db.get(CallNote, cid)
+    if c is None:
+        raise ApiError(404, "not_found", "Call not found")
+    f = _audio_file(c)
+    if f is not None:
+        f.unlink(missing_ok=True)
+    db.delete(c)
+    db.commit()
+    return {"ok": True}

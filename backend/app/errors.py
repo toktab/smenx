@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -16,7 +18,9 @@ def _err(status: int, code: str, message: str) -> JSONResponse:
 
 def install(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
-    async def _api(_: Request, e: ApiError):
+    async def _api(request: Request, e: ApiError):
+        if e.status >= 500:
+            logging.getLogger("app").warning("%s %s -> %s %s: %s", request.method, request.url.path, e.status, e.code, e.message)
         return _err(e.status, e.code, e.message)
 
     @app.exception_handler(RequestValidationError)
@@ -30,5 +34,7 @@ def install(app: FastAPI) -> None:
         return _err(e.status_code, "http_error", str(e.detail))
 
     @app.exception_handler(Exception)
-    async def _any(_: Request, e: Exception):
+    async def _any(request: Request, e: Exception):
+        # the full error goes to the log (window and backend/logs/backend.log) so it can be fixed
+        logging.getLogger("app").error("%s %s failed", request.method, request.url.path, exc_info=e)
         return _err(500, "internal_error", "Something went wrong on the server")

@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -13,11 +14,35 @@ from . import errors
 from .config import get_settings
 from .db import get_db
 from .models import AppSetting, Recording, Transcript
-from .routers import ai as ai_router, answerer, backup as backup_router, recordings, transcripts
+from .routers import ai as ai_router, answerer, backup as backup_router, calls, recordings, transcripts
 from .services.audio import find_ffprobe
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("app")
+
+
+def _setup_log_file() -> None:
+    """Everything the backend does, with full error details, also goes to backend/logs/backend.log
+    (5 files of 5 MB, oldest dropped). Website errors are sent here too (POST /api/client-log)."""
+    from logging.handlers import RotatingFileHandler
+
+    from .config import BACKEND_DIR
+
+    d = BACKEND_DIR / "logs"
+    d.mkdir(exist_ok=True)
+    path = d / "backend.log"
+    root = logging.getLogger()
+    if any(getattr(h, "baseFilename", None) == str(path) for h in root.handlers):
+        return  # already set up (--reload imports the app again)
+    fh = RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=4, encoding="utf-8", delay=True)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root.addHandler(fh)
+    # uvicorn's own loggers (requests, startup errors) do not pass their lines to the root logger
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).addHandler(fh)
+
+
+_setup_log_file()
 
 DEFAULT_SETTINGS = {
     "theme": "dark",
@@ -59,6 +84,7 @@ api.include_router(transcripts.router)
 api.include_router(ai_router.router)
 api.include_router(answerer.router)
 api.include_router(backup_router.router)
+api.include_router(calls.router)
 
 
 @api.get("/health")
@@ -117,6 +143,21 @@ def put_app_settings(body: dict, db: Session = Depends(get_db)):
             row.setting_value = v
     db.commit()
     return get_app_settings(db)
+
+
+class ClientLog(BaseModel):
+    level: str = Field(default="error", max_length=10)
+    message: str = Field(max_length=4000)
+    stack: str | None = Field(default=None, max_length=20000)
+    url: str | None = Field(default=None, max_length=1000)
+
+
+@api.post("/client-log")
+def client_log(body: ClientLog):
+    """Errors from the website (browser) are written to the backend log file."""
+    lvl = logging.WARNING if body.level == "warn" else logging.ERROR
+    logging.getLogger("website").log(lvl, "%s (page %s)%s", body.message, body.url or "?", f"\n{body.stack}" if body.stack else "")
+    return {"ok": True}
 
 
 app.include_router(api)

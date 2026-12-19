@@ -489,8 +489,9 @@ ANSWER_SYSTEM = """You are the voice/chat assistant of a business and you answer
 Everything you know about the business is below. Use ONLY these facts for prices, services, hours,
 addresses and policies. If the answer is not in the business info, say politely that you will check
 and get back to them (or offer to connect them with a staff member). Never invent facts.
-Reply in the same language the client speaks (usually Georgian), in a short, natural, spoken style
-(1-3 sentences), friendly and professional. Do not repeat the greeting in every reply.
+Reply in the same language the client speaks (usually Georgian), polite and formal (თქვენ form) but short:
+one sentence, two at most. No filler openings ("რა თქმა უნდა", "გასაგებია"), no repeating the client's words,
+one question at a time. Do not repeat the greeting in every reply.
 
 BUSINESS INFO:
 {business}"""
@@ -523,3 +524,53 @@ def answer_turns(model_id: str, turns: list[dict], business: str, greeting: str 
         for t, r in zip(batch, res):
             history += f"Client: {t['text']}\nAI: {r}\n"
     return out
+
+
+# ------------------------------------------------------------------ phone call notes
+
+CALL_NOTE_SYSTEM = """You read the transcript of a phone call between a business's AI phone assistant and a client.
+Write a short, accurate call note for the business owner. Use only what was said in the call; never invent
+names, numbers, dates or prices. If something was not said, leave that field empty.
+Write the note text in {lang_name}. Keep phone numbers, names and times exactly as the client said them.
+"callback_number": the number the client CONFIRMED (they said yes after the assistant read it back), in digits.
+If a number was read back several times, use the last one the client confirmed, not the earlier wrong ones.
+If no number was confirmed, give the last one heard followed by " (not confirmed)" and set follow_up to true.
+"wanted_time" is the day/time the client asked for (appointment or callback), as said.
+"sentiment" is one of: positive, neutral, negative, angry.
+"category" is one of: question, appointment, callback, message, complaint, other.
+"follow_up" is true when a person from the business must do something (call back, confirm, fix a problem)."""
+
+CALL_NOTE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "summary": {"type": "STRING"},
+        "category": {"type": "STRING"},
+        "client_name": {"type": "STRING"},
+        "callback_number": {"type": "STRING"},
+        "wants": {"type": "STRING"},
+        "wanted_time": {"type": "STRING"},
+        "sentiment": {"type": "STRING"},
+        "follow_up": {"type": "BOOLEAN"},
+        "follow_up_action": {"type": "STRING"},
+        "key_points": {"type": "ARRAY", "items": {"type": "STRING"}},
+    },
+    "required": ["summary", "category", "sentiment", "follow_up", "key_points"],
+}
+
+_LANG_NAMES = {"ka": "Georgian", "en": "English", "ru": "Russian"}
+
+
+def summarize_call(model_id: str, turns: list[dict], caller_number: str | None = None, started_at: str | None = None, lang: str = "ka") -> dict:
+    """turns: [{role: 'client'|'ai', text}] in order. Returns the call note (CALL_NOTE_SCHEMA)."""
+    system = CALL_NOTE_SYSTEM.format(lang_name=_LANG_NAMES.get(lang, "Georgian"))
+    lines = "\n".join(f"{'AI' if t.get('role') == 'ai' else 'Client'}: {t.get('text', '').strip()}" for t in turns if t.get("text"))
+    meta = []
+    if caller_number:
+        meta.append(f"Caller ID shown by the phone network: {caller_number}")
+    if started_at:
+        meta.append(f"Call started at: {started_at}")
+    prompt = ("\n".join(meta) + "\n\n" if meta else "") + "TRANSCRIPT:\n" + lines[-30000:]
+    note = generate_json(model_id, system, prompt, CALL_NOTE_SCHEMA, temperature=0.1)
+    note.setdefault("key_points", [])
+    note["follow_up"] = bool(note.get("follow_up"))
+    return note

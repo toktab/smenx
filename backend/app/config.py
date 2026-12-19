@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     ai_model: str = ""  # empty = newest Gemini Flash (or first Groq/Mistral model if no Gemini key)
     ai_timeout_seconds: float = 180.0
 
+    # Phone agent (phone_agent/): optional shared secret it must send as X-Agent-Token when posting calls
+    phone_agent_token: str = ""
+
     @property
     def storage_path(self) -> Path:
         p = Path(self.storage_dir)

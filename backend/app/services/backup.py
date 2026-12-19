@@ -21,7 +21,7 @@ from sqlalchemy import DateTime, Numeric, delete, insert, select, text
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import Base, Recording
+from ..models import Base, CallNote, Recording
 
 log = logging.getLogger("backup")
 
@@ -83,7 +83,9 @@ def export_zip(db: Session, include_audio: bool, dest: Path | None = None) -> Pa
         if include_audio:
             from .storage import resolve
 
-            for (name,) in db.execute(select(Recording.storage_path)):
+            names = [n for (n,) in db.execute(select(Recording.storage_path))]
+            names += [n for (n,) in db.execute(select(CallNote.audio_path)) if n]
+            for name in names:
                 try:
                     f = resolve(name) if name else None
                 except Exception:  # noqa: BLE001
@@ -121,7 +123,7 @@ def import_zip(db: Session, path: Path) -> dict:
     m = read_manifest(path)
     current = _schema_revision(db)
     rev = m.get("schema_revision")
-    known = {"0001_initial", "0002_ai_checker", "0003_ai_answers"}
+    known = {"0001_initial", "0002_ai_checker", "0003_ai_answers", "0004_call_notes", "0005_call_audio", "0006_call_numbers"}
     if rev and current and rev != current and rev not in known:
         raise BackupError("newer_backup", f"This backup was made by a newer SmenX (database version {rev}). Update the app first.")
 
