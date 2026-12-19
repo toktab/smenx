@@ -10,3 +10,9 @@ dist/
 .mysql-test/
 db/setup.sql
 *.tsbuildinfo
+phone_agent/unsent_calls/
+phone_agent/recordings/
+phone_agent/logs/
+backend/logs/
+phone_agent/keyterms_cache.json
+/error.png
