@@ -101,6 +101,13 @@ any non-empty `ELEVENLABS_API_KEY` to `backend\.env`:
 cd backend; .\venv\Scripts\python.exe ..\.devtools\fake_elevenlabs.py
 ```
 
+## Phone answerer (calls)
+
+The `phone_agent` folder answers phone calls in Georgian with the business info from Answerer settings,
+and sends each finished call here; Gemini writes a call note that shows on the **Calls** page (phone icon).
+Setup and the three test stages: [phone_agent/README.md](phone_agent/README.md).
+After updating, run `.\setup.ps1` once more (it adds the `call_notes` table).
+
 ## Privacy
 
 Audio and transcripts stay on this computer, except that audio is sent to ElevenLabs (HTTPS) to be

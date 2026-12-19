@@ -43,3 +43,6 @@ SmenX - TODO (requested 12 Dec 2026)
         settings next to Settings (business info, opening and closing messages, voice),
         play buttons for client audio and spoken AI replies.
 [x] 13. Backup in Settings: export everything to a .zip (audio optional), import with confirmation and an automatic safety copy.
+[x] 14. Phone AI answerer (16 Dec 2026): phone_agent folder answers calls in Georgian
+        (LiveKit + Deepgram + Gemini + Azure voice); each call is sent to SmenX and Gemini
+        writes a call note. New Calls page (phone icon at the top).
