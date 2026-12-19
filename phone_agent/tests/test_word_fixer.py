@@ -6,21 +6,23 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from aiohttp import web
 import word_fixer
-from word_fixer import WordFixer, small_change
+from word_fixer import WordFixer, bad_fix, normalize, small_change
 
 SEEN = {"llm_user": [], "fix_calls": 0}
 DELAY = {"fix": 0.05, "status": 200}
 
 async def chat(req):
     body = await req.json()
-    if body.get("response_format"):
+    if body.get("response_format") or body.get("temperature") == 0:
         SEEN["fix_calls"] += 1
         await asyncio.sleep(DELAY["fix"])
-        if DELAY["status"] != 200:
+        if DELAY["status"] == 400 and body.get("response_format"):  # Groq's JSON mode refusing the answer
+            return web.json_response({"error": {"message": "Failed to validate JSON. Please adjust your prompt."}}, status=400)
+        if DELAY["status"] not in (200, 400):
             return web.Response(status=DELAY["status"], headers={"retry-after": "7"})
         u = json.loads(body["messages"][1]["content"])
         if "heard" in u:
-            out = {"text": u["heard"].replace("ყელი", "კბილი")}
+            out = {"text": u["heard"].replace("ყელი", "კბილი").replace("დიდი", "დიდიi").replace("Გა", "გა")}
         elif "call" in u:
             out = {"fixes": [{"i": l["i"], "text": l["text"].replace("ბლომბა", "პლომბა")} for l in u["call"] if "ბლომბა" in l["text"]]}
         else:
@@ -64,6 +66,16 @@ async def main():
     # 4. server down
     g = WordFixer(api_key="k", model="m", base_url="http://127.0.0.1:1/v1")
     g.heard("ყელი მტკივა"); await asyncio.sleep(0.3); assert g.apply("ყელი მტკივა") == "ყელი მტკივა"; await g.aclose()
+    # 4b. bad fixes are never used: Latin letters added, only capitals changed
+    assert bad_fix("მადლობა დიდი კარგად", "მადლობა დიდიi კარგად") == "adds Latin letters"
+    assert bad_fix("Გამარჯობა, კბილი მტკივა", "გამარჯობა, კბილი მტკივა") == "only capitals or punctuation"
+    assert normalize("Გამარჯობა, კბილი!") == "გამარჯობა კბილი"
+    f.heard("მადლობა დიდი კარგად"); assert await f.fix_turn("მადლობა დიდი კარგად") == "მადლობა დიდი კარგად"
+    f.heard("Გამარჯობა კარგად ხართ"); assert await f.fix_turn("Გამარჯობა კარგად ხართ") == "Გამარჯობა კარგად ხართ"
+    # 4c. JSON mode refused (HTTP 400): asked again without it, the fix still arrives
+    DELAY["status"] = 400
+    f.heard("ყელი ისევ მტკივა"); assert await f.fix_turn("ყელი ისევ მტკივა") == "კბილი ისევ მტკივა"
+    DELAY["status"] = 200
     # 5. cleanup after the call
     turns = [{"role": "ai", "text": "რით დაგეხმაროთ?"}, {"role": "client", "text": "ბლომბა ამომივარდა"}]
     c = await f.cleanup(turns)

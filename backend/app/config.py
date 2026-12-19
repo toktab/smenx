@@ -35,6 +35,8 @@ class Settings(BaseSettings):
 
     # Phone agent (phone_agent/): optional shared secret it must send as X-Agent-Token when posting calls
     phone_agent_token: str = ""
+    # after a call, re-transcribe its recording with Scribe for the saved text and the call note (0 = off)
+    call_rescribe: bool = True
 
     @property
     def storage_path(self) -> Path:

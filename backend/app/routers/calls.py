@@ -24,6 +24,7 @@ from ..db import SessionLocal, get_db
 from ..errors import ApiError
 from ..models import AppSetting, CallNote
 from ..services import ai_llm as ai
+from ..services import call_rescribe
 
 router = APIRouter(tags=["calls"])
 log = logging.getLogger("calls")
@@ -42,6 +43,8 @@ class Turn(BaseModel):
     heard: str | None = Field(default=None, max_length=5000)  # speech recognition's words, when misheard words were fixed in text
     ignored: bool = False  # heard on the line but not said to the AI (TV, background talk): no reply, not in the note
     ignore_reason: str | None = Field(default=None, max_length=200)
+    timing: dict[str, float] | None = None  # how long this turn/reply took, in seconds (phone_agent turn_timing.py)
+    from_recording: bool = False  # text heard again from the finished recording (Scribe); live text is in "heard"
 
 
 class NumberMoment(BaseModel):
@@ -69,6 +72,7 @@ class CallIn(BaseModel):
     transcript: list[Turn] = Field(default_factory=list, max_length=2000)
     live: bool = False  # the call is still going on: save it, but write no note yet
     numbers: list[NumberMoment] | None = Field(default=None, max_length=500)  # None: agent sent none, keep the old
+    audio_follows: bool = False  # the finished recording comes right after: re-transcribe it, then write the note
 
 
 def _naive_utc(d: datetime | None) -> datetime | None:
@@ -185,6 +189,52 @@ async def _summarize(cid: int, model: str | None = None) -> None:
     await asyncio.to_thread(save)
 
 
+_refining: set[int] = set()  # calls whose recording is being re-transcribed right now
+NOTE_WAIT_S = 180  # a finished call whose recording never arrived gets its note anyway after this long
+
+
+async def _refine_and_summarize(cid: int) -> None:
+    """The caller's words heard again from the whole recording with Scribe (much better Georgian than live),
+    then the call note. A Scribe failure only means the live text is used."""
+    if cid in _refining:
+        return
+    _refining.add(cid)
+    try:
+        s = get_settings()
+
+        def load():
+            with SessionLocal() as db:
+                c = db.get(CallNote, cid)
+                if c is None or c.status == "live":
+                    return None
+                f = _audio_file(c)
+                return (c.transcript or []), (f if f is not None and f.exists() else None)
+
+        data = await asyncio.to_thread(load)
+        if data is None:
+            return
+        turns, audio = data
+        if s.call_rescribe and s.api_key_set and audio is not None and any(t.get("role") == "client" for t in turns):
+            try:
+                words = await asyncio.to_thread(call_rescribe.scribe_client_words, audio)
+                new_turns, changed = call_rescribe.merge_into_turns(turns, words)
+                if changed:
+                    def save():
+                        with SessionLocal() as db:
+                            c = db.get(CallNote, cid)
+                            if c is not None and c.status != "live":
+                                c.transcript = new_turns
+                                db.commit()
+
+                    await asyncio.to_thread(save)
+                log.info("call %s: %d lines improved from the recording", cid, changed)
+            except Exception as e:  # noqa: BLE001
+                log.warning("call %s: recording not re-transcribed (%s); the live text is used", cid, getattr(e, "message", e))
+        await _summarize(cid)
+    finally:
+        _refining.discard(cid)
+
+
 def _apply(c: CallNote, body: CallIn) -> None:
     c.caller_number = body.caller_number
     c.dialed_number = body.dialed_number
@@ -216,7 +266,7 @@ async def create_call(body: CallIn, background: BackgroundTasks, x_agent_token: 
         if "call_notes" in str(e) and ("exist" in str(e).lower() or "1146" in str(e)):
             raise ApiError(500, "db_not_updated", "The call_notes table is missing: close SmenX and start it again (it updates the database), or run setup.ps1")
         raise
-    if not body.live:
+    if not body.live and not body.audio_follows:
         background.add_task(_summarize, cid)
     return {"id": cid, "status": "live" if body.live else "pending"}
 
@@ -237,13 +287,14 @@ async def update_call(cid: int, body: CallIn, background: BackgroundTasks, x_age
             db.commit()
 
     await asyncio.to_thread(save)
-    if not body.live:
+    if not body.live and not body.audio_follows:  # with audio_follows the note waits for the recording
         background.add_task(_summarize, cid)
     return {"id": cid, "status": "live" if body.live else "pending"}
 
 
 @router.put("/calls/{cid}/audio")
-async def put_call_audio(cid: int, request: Request, x_agent_token: str | None = Header(default=None)):
+async def put_call_audio(cid: int, request: Request, background: BackgroundTasks,
+                         x_agent_token: str | None = Header(default=None)):
     """phone_agent: the call's recording so far (Ogg Opus, stereo: client left, AI right). Replaces the old one."""
     _check_token(x_agent_token)
     with SessionLocal() as db:
@@ -266,11 +317,14 @@ async def put_call_audio(cid: int, request: Request, x_agent_token: str | None =
     def save():
         with SessionLocal() as db:
             c = db.get(CallNote, cid)
-            if c is not None:
-                c.audio_path, c.audio_bytes = name, size
-                db.commit()
+            if c is None:
+                return False
+            c.audio_path, c.audio_bytes = name, size
+            db.commit()
+            return c.status == "pending" and c.note is None  # the call has ended: its final recording
 
-    await asyncio.to_thread(save)
+    if await asyncio.to_thread(save):
+        background.add_task(_refine_and_summarize, cid)
     return {"ok": True, "bytes": size}
 
 
@@ -293,7 +347,14 @@ def _finish_stale(db: Session, background: BackgroundTasks) -> None:
         if last is None or last < cutoff:
             c.status = "pending"
             db.commit()
-            background.add_task(_summarize, c.id)
+            background.add_task(_refine_and_summarize, c.id)
+    # finished calls still waiting for their recording (the agent was closed before sending it): note them anyway
+    note_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=NOTE_WAIT_S)
+    waiting = db.scalars(select(CallNote).where(CallNote.status == "pending", CallNote.note.is_(None))).all()
+    for c in waiting:
+        last = c.ended_at or c.started_at
+        if c.id not in _refining and c.error_message is None and (last is None or last < note_cutoff):
+            background.add_task(_refine_and_summarize, c.id)
 
 
 @router.get("/calls")

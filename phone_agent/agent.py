@@ -32,9 +32,11 @@ import livekit.agents.voice.recorder_io.recorder_io as _recorder_mod
 from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
 
 from georgian_numbers import speak_numbers_georgian
-from number_capture import NumberCapture
+from number_capture import ASK_AGAIN, ASK_WHOLE, WHERE_WRONG, NumberCapture
 from number_moments import NumberMoments
+from ready_audio import ReadyAudio, play
 from relevance_checker import RelevanceChecker, Verdict
+from turn_timing import TimingLog, model_of, timing_of
 from word_fixer import WordFixer, clean_terms
 
 HERE = Path(__file__).resolve().parent
@@ -201,7 +203,11 @@ SMENX_TOKEN = env("SMENX_AGENT_TOKEN")
 # used at once when the first one is busy (503), out of free quota (429) or slower than LLM_TIMEOUT_S.
 # Mistral is used only when LLM_PROVIDER=mistral (it needs a paid or Experiment plan).
 LLM_PROVIDER = env("LLM_PROVIDER", "gemini").lower()  # gemini | groq | mistral
-LLM_TIMEOUT_S = float(env("LLM_TIMEOUT_S", "4"))
+LLM_TIMEOUT_S = float(env("LLM_TIMEOUT_S", "4"))  # longest wait for one AI request as a whole
+# no first word from an AI within this many seconds: the next AI answers (a stalled Gemini used to mean 5 s of silence)
+LLM_FIRST_TOKEN_S = float(env("LLM_FIRST_TOKEN_S", "1.8"))
+GEMINI_THINKING = env("GEMINI_THINKING", "minimal").lower()  # minimal | low | medium | high | off (= Google's default)
+GROQ_REASONING = env("GROQ_REASONING", "low").lower()  # gpt-oss on Groq: low | medium | high
 GEMINI_KEY = env("GOOGLE_API_KEY") or backend_env("GEMINI_API_KEY")
 GEMINI_MODEL = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_BACKUP_MODELS = [m.strip() for m in env("GEMINI_BACKUP_MODELS").split(",") if m.strip()]
@@ -239,6 +245,9 @@ CHECK_WAIT_S = float(env("CHECK_WAIT_S", "0.6"))  # the answering AI waits at mo
 CHECK_MIN_CONFIDENCE = float(env("CHECK_MIN_CONFIDENCE", "0.75"))  # drop a line only when this sure
 STT_KEYTERMS_AUTO = env("STT_KEYTERMS_AUTO", "1") not in ("0", "false", "no")
 STT_KEYTERMS = [t.strip() for t in env("STT_KEYTERMS").split(",") if t.strip()]  # your own extra words
+# the greeting and the fixed number lines are said from audio made once (ready_audio.py). 0 = always the voice service
+READY_AUDIO = env("READY_AUDIO", "1") not in ("0", "false", "no")
+READY_AUDIO_DIR = HERE / "ready_audio"
 
 DEFAULT_GREETING = (
     "გამარჯობა! თქვენ ესაუბრებით ხელოვნური ინტელექტის ასისტენტს. "
@@ -338,6 +347,10 @@ async def upload_call(c: httpx.AsyncClient, data: dict, *, final: bool, with_aud
     body = {k: data.get(k) for k in ("caller_number", "dialed_number", "started_at", "ended_at", "transcript")}
     body["live"] = not final
     body["numbers"] = data.get("numbers") or []  # moments where the caller said a phone number
+    audio = RECORDINGS / data["audio_file"] if data.get("audio_file") else None
+    send_audio = with_audio and audio is not None and audio.exists() and audio.stat().st_size > 0
+    # the finished recording comes right after: SmenX re-transcribes it with Scribe, then writes the call note
+    body["audio_follows"] = final and send_audio
     if data.get("smenx_id") is None:
         r = await c.post(f"{SMENX_URL}/api/calls", json=body, headers=_headers())
         r.raise_for_status()
@@ -348,8 +361,7 @@ async def upload_call(c: httpx.AsyncClient, data: dict, *, final: bool, with_aud
             data["smenx_id"] = None
             return await upload_call(c, data, final=final, with_audio=with_audio)
         r.raise_for_status()
-    audio = RECORDINGS / data["audio_file"] if data.get("audio_file") else None
-    if with_audio and audio is not None and audio.exists() and audio.stat().st_size > 0:
+    if send_audio:
         r = await c.put(
             f"{SMENX_URL}/api/calls/{data['smenx_id']}/audio",
             content=audio.read_bytes(),
@@ -413,6 +425,8 @@ class CallLog:
         self.final_turns: list[dict] | None = None
         self.user_raw: dict[str, str] = {}  # caller's turn id -> what speech recognition heard
         self.numbers = NumberMoments()  # where in the recording the caller said a phone number
+        self.timing = TimingLog(self.key, LOG_DIR / "timings.csv")  # how long each reply took
+        self.ready_audio_said = False  # the AI line now being added was played from ready audio
         self._lock = asyncio.Lock()
         self._sent_ok = True
         self._last_audio = 0.0
@@ -450,6 +464,9 @@ class CallLog:
                 turn["end"] = end
             if getattr(item, "interrupted", False):
                 turn["interrupted"] = True
+            timing = timing_of(turn["role"], m)
+            if timing:
+                turn["timing"] = timing
             turns.append(turn)
         turns += [dict(t) for t in self.ignored]
         # still being said: saved too, so a closed window keeps it
@@ -520,6 +537,15 @@ class CallLog:
                 self.numbers.ai_said(ev.item.text_content or "")
             elif role == "user":
                 self.client_final, self.client_now, self.client_now_at = [], "", None
+            try:
+                m = getattr(ev.item, "metrics", None) or {}
+                if role == "assistant":
+                    ready, self.ready_audio_said = self.ready_audio_said, False
+                    self.timing.ai(timing_of("ai", m), model_of(m), ready_audio=ready)
+                elif role == "user":
+                    self.timing.client(timing_of("client", m))
+            except Exception:  # noqa: BLE001  timings never break the call
+                log.debug("could not note the reply timing", exc_info=True)
             self.dirty = True
 
         @session.on("user_input_transcribed")
@@ -562,6 +588,9 @@ class CallLog:
 
     async def finish(self) -> None:
         self.closed = True
+        summary = self.timing.summary()
+        if summary:
+            log.info(summary)
         if self.fixer:
             try:  # one last look at the whole call, for the saved text and the call note
                 turns = self.transcript()
@@ -581,9 +610,11 @@ class CallLog:
 class PhoneAgent(Agent):
     """Also notes what the AI is saying while it says it (kept even if the call is cut mid-sentence)."""
 
-    def __init__(self, call_log: CallLog, **kw) -> None:
+    def __init__(self, call_log: CallLog, ready: ReadyAudio | None = None, **kw) -> None:
         super().__init__(**kw)
         self.call_log = call_log
+        self.ready = ready  # fixed lines as audio made once
+        self._ready_line: str | None = None  # the fixed line llm_node just gave, to play from ready audio
         self.numbers = NumberCapture()
         self._wait: asyncio.Task | None = None
         self._say_next: str | None = None  # a fixed short line (number read-back) said instead of asking the AI
@@ -675,8 +706,10 @@ class PhoneAgent(Agent):
         """A fixed line from NumberCapture is spoken as it is (exact digits, short, no AI request)."""
         if self._say_next:
             line, self._say_next = self._say_next, None
+            self._ready_line = line
             yield line
             return
+        self._ready_line = None
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             yield chunk
 
@@ -699,6 +732,27 @@ class PhoneAgent(Agent):
         except Exception:  # noqa: BLE001
             return None
 
+    async def tts_node(self, text, model_settings):
+        """A fixed line that has ready audio is played from it (starts at once); anything else goes to the voice."""
+        line, self._ready_line = self._ready_line, None
+        frames = self.ready.get(line) if (self.ready and line) else None
+        if frames is None:
+            async for frame in Agent.default.tts_node(self, text, model_settings):
+                yield frame
+            return
+        got = "".join([piece async for piece in text])
+        if " ".join(got.split()) == " ".join(line.split()):
+            self.call_log.ready_audio_said = True
+            for frame in frames:
+                yield frame
+            return
+
+        async def again():  # not the line we expected: the voice says what came
+            yield got
+
+        async for frame in Agent.default.tts_node(self, again(), model_settings):
+            yield frame
+
     async def transcription_node(self, text, model_settings):
         self.call_log.ai_now, self.call_log.ai_now_at = "", None
         async for piece in Agent.default.transcription_node(self, text, model_settings):
@@ -710,10 +764,19 @@ def build_llm() -> lk_llm.LLM:
     def gemini() -> list[lk_llm.LLM]:
         if not GEMINI_KEY:
             return []
-        return [
-            google.LLM(model=m, api_key=GEMINI_KEY, temperature=0.4, max_output_tokens=300)
-            for m in dict.fromkeys([GEMINI_MODEL, *GEMINI_BACKUP_MODELS])
-        ]
+        def one(m: str) -> lk_llm.LLM:
+            # Gemini thinks before its first word unless told not to: on the phone that is silence
+            thinking = {}
+            if GEMINI_THINKING not in ("", "off", "default") and m.startswith("gemini-"):
+                thinking = {"thinking_config": {"thinking_budget": 0} if m.startswith("gemini-2")
+                            else {"thinking_level": GEMINI_THINKING}}
+            try:
+                return google.LLM(model=m, api_key=GEMINI_KEY, temperature=0.4, max_output_tokens=300, **thinking)
+            except ValueError as e:  # this model does not take the setting: use it as it is
+                log.warning("Gemini %s: thinking setting not used (%s)", m, e)
+                return google.LLM(model=m, api_key=GEMINI_KEY, temperature=0.4, max_output_tokens=300)
+
+        return [one(m) for m in dict.fromkeys([GEMINI_MODEL, *GEMINI_BACKUP_MODELS])]
 
     def mistral() -> list[lk_llm.LLM]:
         if not MISTRAL_KEY or LLM_PROVIDER != "mistral":
@@ -723,7 +786,9 @@ def build_llm() -> lk_llm.LLM:
     def groq() -> list[lk_llm.LLM]:
         if not GROQ_KEY:
             return []
-        return [openai.LLM(model=GROQ_MODEL, api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1", temperature=0.4)]
+        extra = {"reasoning_effort": GROQ_REASONING} if "gpt-oss" in GROQ_MODEL and GROQ_REASONING else {}
+        return [openai.LLM(model=GROQ_MODEL, api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1",
+                           temperature=0.4, **extra)]
 
     makers = {"gemini": gemini, "groq": groq, "mistral": mistral}
     order = [LLM_PROVIDER] + [p for p in makers if p != LLM_PROVIDER] if LLM_PROVIDER in makers else list(makers)
@@ -733,7 +798,8 @@ def build_llm() -> lk_llm.LLM:
     log.info("AI answers with: %s", " -> ".join(f"{x.provider}:{x.model}" for x in llms))
     if len(llms) == 1:
         return llms[0]
-    fb = lk_llm.FallbackAdapter(llms, attempt_timeout=LLM_TIMEOUT_S, max_retry_per_llm=0, retry_interval=0.1)
+    fb = lk_llm.FallbackAdapter(llms, attempt_timeout=LLM_TIMEOUT_S, first_token_timeout=LLM_FIRST_TOKEN_S or None,
+                                max_retry_per_llm=0, retry_interval=0.1)
 
     @fb.on("llm_availability_changed")
     def _changed(ev) -> None:
@@ -756,7 +822,9 @@ def build_stt(keyterms: list[str], vad) -> lk_stt.STT:
     return lk_stt.FallbackAdapter([boosted, plain], vad=vad, attempt_timeout=10.0, max_retry_per_stt=0)
 
 
-def build_tts(profile: dict) -> lk_tts.TTS:
+def build_tts(profile: dict) -> tuple[lk_tts.TTS, lk_tts.TTS, str]:
+    """The voice for the call, the main voice alone (ready audio is made only with it, never with the backup),
+    and a key naming that voice (ready audio files depend on it)."""
     azure_tts = None
     if env("AZURE_SPEECH_KEY"):
         azure_tts = azure.TTS(
@@ -770,13 +838,14 @@ def build_tts(profile: dict) -> lk_tts.TTS:
             raise RuntimeError("No voice: put ELEVENLABS_API_KEY in backend\\.env (or AZURE_SPEECH_KEY in phone_agent\\.env)")
         if TTS_PROVIDER != "azure":
             log.warning("No ElevenLabs key found in backend\\.env, using the Azure voice")
-        return azure_tts
+        return azure_tts, azure_tts, f"azure:{TTS_VOICE}"
     voice = ELEVEN_VOICE or (profile.get("voice") or "").strip() or ELEVEN_DEFAULT_VOICE
     log.info("Voice: ElevenLabs %s, model %s", voice, ELEVEN_MODEL)
     eleven = elevenlabs.TTS(voice_id=voice, model=ELEVEN_MODEL, api_key=ELEVEN_KEY)
+    key = f"elevenlabs:{voice}:{ELEVEN_MODEL}"
     if azure_tts is None:
-        return eleven
-    return lk_tts.FallbackAdapter([eleven, azure_tts])  # ElevenLabs down or out of credits -> Azure voice
+        return eleven, eleven, key
+    return lk_tts.FallbackAdapter([eleven, azure_tts]), eleven, key  # ElevenLabs down or out of credits -> Azure voice
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -836,11 +905,13 @@ async def entrypoint(ctx: JobContext) -> None:
             call_log.checker = RelevanceChecker(providers, wait_s=CHECK_WAIT_S, min_confidence=CHECK_MIN_CONFIDENCE)
             log.info("Noise check with: %s", " -> ".join(p[2] for p in providers))
 
+    tts, main_voice, voice_key = build_tts(profile)
+    ready = ReadyAudio(READY_AUDIO_DIR, voice_key) if READY_AUDIO else None
     session = AgentSession(
         vad=ctx.proc.userdata["vad"],
         stt=build_stt(keyterms, ctx.proc.userdata["vad"]),
         llm=build_llm(),
-        tts=build_tts(profile),
+        tts=tts,
         # wait for the caller to really finish, and don't start the AI early on half-heard words:
         # every early start is one more AI request (free tiers allow only a few per minute)
         # the voice gets numbers as Georgian words (599 12 34 56, 15:30, 50₾); the saved text keeps digits
@@ -865,6 +936,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     agent = PhoneAgent(
         call_log,
+        ready,
         instructions=INSTRUCTIONS.format(caller=caller_number or "unknown", closing=closing, business=business),
         tools=[EndCallTool(end_instructions=f"Say exactly this closing line in Georgian: {closing}", ignore_on_enter=True)],
     )
@@ -885,7 +957,14 @@ async def entrypoint(ctx: JobContext) -> None:
     if call_log.t0 is None:
         call_log.t0 = time.time()
     _bg(call_log.run())
-    await session.say(greeting, allow_interruptions=False)
+    greeting_audio = ready.get(greeting) if ready else None
+    if greeting_audio:
+        log.info("Greeting from ready audio")
+        await session.say(greeting, audio=play(greeting_audio), allow_interruptions=False)
+    else:
+        await session.say(greeting, allow_interruptions=False)
+    if ready:  # made after the greeting, so it never competes with this call's voice
+        _bg(ready.make_all(main_voice, [greeting, WHERE_WRONG, ASK_AGAIN, ASK_WHOLE]))
 
 
 if __name__ == "__main__":

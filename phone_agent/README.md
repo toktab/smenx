@@ -68,7 +68,11 @@ Full plan, costs and forwarding codes: https://claude.ai/artifact/3UjrFd5QBAU6LE
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | any Gemini model your key can use |
 | `GEMINI_BACKUP_MODELS` | empty | more Gemini models to try, comma separated |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model (key from `backend\.env`) |
-| `LLM_TIMEOUT_S` | `4` | seconds before giving up on a slow AI and trying the next |
+| `LLM_TIMEOUT_S` | `4` | longest wait for one AI request as a whole |
+| `LLM_FIRST_TOKEN_S` | `1.8` | no first word from an AI within this many seconds: the next AI answers (stops the long silences when Gemini stalls) |
+| `GEMINI_THINKING` | `minimal` | how much Gemini thinks before answering: `minimal` is fastest; `off` = Google's default |
+| `GROQ_REASONING` | `low` | the same for gpt-oss on Groq: `low`, `medium` or `high` |
+| `READY_AUDIO` | `1` | the greeting and the fixed number lines are played from audio made once (`ready_audio\`); `0` = always the voice service |
 | `SMENX_URL` | `http://127.0.0.1:8000` | where the SmenX backend runs |
 | `SMENX_AGENT_TOKEN` | empty | must match `PHONE_AGENT_TOKEN` in `backend\.env` when that is set |
 | `AGENT_NAME` | `smenx-answerer` | must match `agent_name` in the dispatch rule |
@@ -100,8 +104,31 @@ it only reads what was heard and does not change what the AI says.
 ## Log files
 
 Everything the agent does, with full error details, is written to `logs\agent.log` (the window shows only
-a short version). The SmenX backend writes `backend\logs\backend.log`, including errors from the website.
+a short version).
+
+**Reply times.** Every reply gets a line like `AI reply timing: total 1.62s (AI first word 0.55s, first sentence
+0.71s, voice first sound 0.31s)`, and every caller turn `Caller turn timing: end-of-turn wait 0.93s (speech text
+0.78s, our checks 0.15s)`. The same numbers go to `logs\timings.csv` (one row per reply, open it in Excel), to the
+saved call in SmenX (`timing` on each line), and a call ends with `Reply times this call: 9 replies, median
+1.70s, slowest 2.40s`. "total" is from the caller's last word to the AI's first sound, not counting the phone line. The SmenX backend writes `backend\logs\backend.log`, including errors from the website.
 Each log keeps 5 files of at most 5 MB; the oldest is deleted.
+
+## Ready audio (greeting and fixed lines)
+
+The greeting and the fixed lines the agent says itself ("ბოდიში, სად შევცდი?", "ბოდიში, ნომერი ვერ გავიგე...",
+"ბოდიში, მთლიანი ნომერი გამიმეორეთ...") are made once with the voice service and kept in `ready_audio\` as WAV
+files. From the next call on they start at once and cost no voice credits. The file name comes from the voice,
+the voice model and the exact text, so changing the greeting or the voice in SmenX simply makes new files on the
+next call (old ones can be deleted). Lines with digits, like the number read-back, always use the voice service.
+
+## After the call: the text heard again from the recording
+
+When a call ends, SmenX sends its recording to ElevenLabs Scribe (the same transcriber SmenX uses for
+recordings, much better in Georgian than live speech recognition) and puts the caller's words from it into the
+saved call, before the call note is written. What the agent heard live stays in "heard". Lines with a phone
+number the caller confirmed are left as they are. Words said where the AI heard nothing (during the greeting,
+or over the AI) are added as ignored lines, so staff can see them. It costs one Scribe request per call; turn it
+off with `CALL_RESCRIBE=0` in `backend\.env`.
 
 ## Privacy
 

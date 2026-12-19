@@ -63,6 +63,36 @@ def _meaning_words(s: str) -> list[str]:
     return [w for w in re.findall(r"[ა-ჰᲐ-Ჿ]+", s.lower()) if w in _KEEP]
 
 
+_GEO = re.compile(r"[ა-ჰ]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def normalize(s: str) -> str:
+    """Lowercase, Mtavruli capitals as normal letters ('Გამარჯობა' -> 'გამარჯობა'), no punctuation or extra spaces:
+    two lines that are equal here differ only in how they are written."""
+    s = (s or "").lower()  # Python maps Mtavruli (U+1C90..) to Mkhedruli
+    return " ".join(re.findall(r"[ა-ჰ]+|[a-z]+|\d+", s))
+
+
+def bad_fix(heard: str, fixed: str) -> str | None:
+    """Why a fix must not be used (None: it may be used)."""
+    if normalize(heard) == normalize(fixed):
+        return "only capitals or punctuation"
+    if len(_LATIN.findall(fixed)) > len(_LATIN.findall(heard)):
+        return "adds Latin letters"  # 'დიდი' -> 'დიდიi'
+    for w in re.findall(r"\S+", fixed):
+        core = w.strip(".,!?;:…\"'()-")
+        if _GEO.search(core) and _LATIN.search(core):
+            return "mixes Georgian and Latin in one word"
+    if not small_change(heard, fixed):
+        return "too big a change"
+    if _digits(fixed) != _digits(heard):
+        return "changes a number"
+    if _meaning_words(fixed) != _meaning_words(heard):
+        return "changes yes/no/not"
+    return None
+
+
 def _digits(s: str) -> list[int]:
     """The numbers in a line, written in digits or said in words: a fix must never change them."""
     return number_signature(s)
@@ -85,17 +115,19 @@ class WordFixer:
         self._said_unavailable = False
 
     # ---- the AI request -------------------------------------------------------------------
-    async def _ask(self, system: str, user: dict, *, timeout: float | None = None, max_tokens: int = 400) -> dict | None:
+    async def _ask(self, system: str, user: dict, *, timeout: float | None = None, max_tokens: int = 400,
+                   json_mode: bool = True) -> dict | None:
         if time.monotonic() < self._pause_until:
             return None
         body = {
             "model": self.model,
             "temperature": 0,
             "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
         }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
         if "gpt-oss" in self.model:
             body["reasoning_effort"] = "low"
         try:
@@ -113,6 +145,9 @@ class WordFixer:
                 except Exception:  # noqa: BLE001
                     why = r.text[:160]
                 log.debug("word fixer: HTTP %s %s", r.status_code, why)
+                if r.status_code == 400 and json_mode and "json" in why.lower():
+                    # Groq's JSON mode refused the model's answer: ask once more and read the JSON ourselves
+                    return await self._ask(system, user, timeout=timeout, max_tokens=max_tokens, json_mode=False)
                 if not self._said_unavailable:
                     log.info("Word fixer not available right now (HTTP %s: %s); using the heard text", r.status_code, why)
                     self._said_unavailable = True
@@ -144,10 +179,12 @@ class WordFixer:
         out = await self._ask(FIX_PROMPT, {"business_words": ", ".join(self.keyterms[:40]) or self.business[:600],
                                            "recent": recent[-4:], "heard": piece}, max_tokens=300)
         text = str((out or {}).get("text") or "").strip()
-        if (text and text != piece and small_change(piece, text) and _digits(text) == _digits(piece)
-                and _meaning_words(text) == _meaning_words(piece)):
+        why = bad_fix(piece, text) if text and text != piece else "no change"
+        if why is None:
             self.fixed[piece] = text
             log.debug("word fix: %r -> %r", piece, text)
+        elif why != "no change":
+            log.debug("word fix not used (%s): %r -> %r", why, piece, text)
             if self.on_change:
                 self.on_change()
         return self.fixed.get(piece, piece)
@@ -183,8 +220,7 @@ class WordFixer:
             if not (0 <= i < len(result)) or result[i]["role"] != "client" or not text:
                 continue
             heard = result[i].get("heard") or result[i]["text"]
-            if (text != result[i]["text"] and small_change(heard, text) and _digits(text) == _digits(heard)
-                    and _meaning_words(text) == _meaning_words(heard) and len(heard.split()) >= 2):
+            if text != result[i]["text"] and len(heard.split()) >= 2 and bad_fix(heard, text) is None:
                 result[i]["heard"] = heard
                 result[i]["text"] = text
         return result

@@ -13,6 +13,7 @@ db/setup.sql
 phone_agent/unsent_calls/
 phone_agent/recordings/
 phone_agent/logs/
+phone_agent/ready_audio/
 backend/logs/
 phone_agent/keyterms_cache.json
 /error.png
