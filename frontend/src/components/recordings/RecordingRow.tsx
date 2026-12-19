@@ -10,18 +10,18 @@ import { useSettings } from "../../stores/settingsStore";
 import { Modal, Popover } from "../ui/Popover";
 import { toast } from "../ui/Toasts";
 
-const statusColor: Record<Status, string> = {
-  uploaded: "var(--text-muted)",
-  transcribing: "var(--accent)",
-  ready: "var(--success)",
-  failed: "var(--danger)",
+const statusTag: Record<Status, string> = {
+  uploaded: "",
+  transcribing: "tag-blue",
+  ready: "tag-green",
+  failed: "tag-red",
 };
 
 export function StatusChip({ status }: { status: Status }) {
   const t = useT();
   return (
-    <span className="chip" style={{ color: statusColor[status] }}>
-      {status === "transcribing" ? <Loader2 size={12} className="animate-spin" /> : <span className="h-1.5 w-1.5 rounded-full" style={{ background: statusColor[status] }} />}
+    <span className={clsx("tag", statusTag[status])}>
+      {status === "transcribing" ? <Loader2 size={12} className="animate-spin" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}
       {t(`status.${status}` as const)}
     </span>
   );
@@ -45,8 +45,8 @@ export function RecordingRow({ rec, actions = true }: { rec: Recording; actions?
   };
 
   return (
-    <div className="group relative flex items-center gap-4 rounded-[14px] border border-transparent px-4 py-3 transition-colors hover:border-line hover:bg-surface">
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-muted">
+    <div className="group relative flex items-center gap-3 border-b border-[var(--row-line)] px-4 py-3 transition-colors hover:bg-surface-2 sm:gap-4 sm:px-6">
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-line text-muted">
         {rec.source === "recording" ? <Mic size={18} /> : <FileAudio size={18} />}
       </div>
       <div className="min-w-0 flex-1">
@@ -66,7 +66,7 @@ export function RecordingRow({ rec, actions = true }: { rec: Recording; actions?
             }}
           />
         ) : (
-          <Link to={`/r/${rec.id}`} className="block truncate font-medium after:absolute after:inset-0 after:content-['']">
+          <Link to={`/r/${rec.id}`} className="block truncate font-semibold after:absolute after:inset-0 after:content-['']">
             {rec.title}
           </Link>
         )}
@@ -76,7 +76,7 @@ export function RecordingRow({ rec, actions = true }: { rec: Recording; actions?
           <span className="tabular">{formatTime(rec.duration_ms)}</span>
         </div>
         {rec.preview && <div className="mt-1 truncate text-sm text-muted">{rec.preview}</div>}
-        {rec.status === "failed" && rec.error_message && <div className="mt-1 truncate text-sm text-danger">{rec.error_message}</div>}
+        {rec.status === "failed" && rec.error_message && <div className="mt-1 truncate text-sm font-semibold text-red">{rec.error_message}</div>}
       </div>
       <div className="relative z-10 flex items-center gap-2">
         <StatusChip status={rec.status} />
@@ -132,7 +132,7 @@ export function RecordingRow({ rec, actions = true }: { rec: Recording; actions?
           </button>
           <button
             className="btn btn-primary"
-            style={{ background: "var(--danger)" }}
+            style={{ background: "var(--record)", color: "#fff" }}
             onClick={() => {
               setConfirm(false);
               del.mutate(rec.id, { onError: (e) => toast.error(e.message) });

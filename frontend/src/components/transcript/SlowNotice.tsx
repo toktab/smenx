@@ -53,7 +53,7 @@ export function SlowNotice({
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 6 }}
-          className={`flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 text-[13px] ${compact ? "px-3 py-1.5" : "w-full max-w-sm flex-col p-3 text-center"}`}
+          className={`flex flex-wrap items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 text-[13px] ${compact ? "px-3 py-1.5" : "w-full max-w-sm flex-col p-3 text-center"}`}
           role="status"
         >
           <span className="flex items-center gap-1.5 text-warning">

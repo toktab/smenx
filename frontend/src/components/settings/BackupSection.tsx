@@ -35,7 +35,7 @@ export function BackupSection() {
   };
 
   return (
-    <div className="space-y-2 rounded-[10px] bg-surface-2 p-3">
+    <div className="space-y-2 rounded-lg bg-surface-2 p-3">
       <h4 className="flex items-center gap-1.5 font-semibold">
         <DatabaseBackup size={15} /> {t("backup.title")}
       </h4>

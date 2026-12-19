@@ -209,7 +209,7 @@ export function Recorder({ onClose }: { onClose: () => void }) {
         </label>
         {progress !== null && (
           <div className="mb-4 h-1.5 overflow-hidden rounded-full bg-surface-2">
-            <div className="h-full bg-accent transition-[width]" style={{ width: `${progress * 100}%` }} />
+            <div className="h-full bg-[var(--blue-edge)] transition-[width]" style={{ width: `${progress * 100}%` }} />
           </div>
         )}
         <div className="flex justify-end gap-2">
@@ -252,7 +252,7 @@ export function Recorder({ onClose }: { onClose: () => void }) {
       <LevelMeter analyser={analyser} active={phase === "recording"} />
       <AnimatePresence>
         {silent && phase === "recording" && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="chip" style={{ color: "var(--warning)" }}>
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="tag tag-orange">
             {t("rec.silent")}
           </motion.div>
         )}

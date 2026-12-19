@@ -160,7 +160,7 @@ const ParagraphView = memo(function ParagraphView({ para, words, speaker, record
   }
   if (!out.length) return <div className="h-px" />;
   return (
-    <div className="mx-auto max-w-[720px] px-5 pb-7 sm:px-2">
+    <div className="mx-auto max-w-[900px] px-5 pb-7 sm:px-2">
       {para.showSpeaker && speaker && <SpeakerChip speaker={speaker} recordingId={recordingId} tid={tid} />}
       <p className="m-0">{out}</p>
     </div>

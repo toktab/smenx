@@ -30,7 +30,7 @@ export function PlayerBar({ audio, recordingId, durationMs }: { audio: HTMLAudio
   const saveRate = useSettings((s) => s.set);
   return (
     <div className="glass sticky bottom-0 z-30 border-t border-line">
-      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:gap-4 sm:px-6">
+      <div className="flex w-full items-center gap-3 px-4 py-3 sm:gap-4 sm:px-6">
         <button className="btn btn-ghost btn-icon" onClick={() => skip(-5000)} aria-label={t("player.back5")} title={`${t("player.back5")} (←)`}>
           <RotateCcw size={18} />
         </button>

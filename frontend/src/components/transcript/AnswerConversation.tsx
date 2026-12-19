@@ -185,7 +185,7 @@ export function AnswerConversation({
     <div className={clsx("flex min-h-0 flex-1 flex-col", isPage && "mx-auto w-full max-w-3xl")}>
       {/* header */}
       <div className={clsx("flex items-center gap-2 border-b border-border py-3", isPage ? "px-1" : "px-4")}>
-        <span className="relative flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
+        <span className="relative flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
           <Bot size={16} />
         </span>
         <div className="min-w-0">
@@ -244,7 +244,7 @@ export function AnswerConversation({
         ) : (
           <>
             {a.outdated && (
-              <div className="mb-4 flex items-start gap-2 rounded-xl bg-warning/10 p-3 text-[13px] text-warning">
+              <div className="mb-4 flex items-start gap-2 rounded-lg bg-warning/10 p-3 text-[13px] text-warning">
                 <AlertTriangle size={15} className="mt-0.5 shrink-0" />
                 <div className="flex-1">
                   {t("ans.outdated")}
@@ -288,7 +288,7 @@ export function AnswerConversation({
                     </button>
                     <div
                       className={clsx(
-                        "max-w-[85%] rounded-2xl px-3.5 py-2.5 transition-shadow",
+                        "max-w-[85%] rounded-lg px-3.5 py-2.5 transition-shadow",
                         l.who === "ai" ? "rounded-tr-md bg-accent-soft" : "rounded-tl-md bg-surface-2",
                         playing === l.key && "shadow-[0_0_0_2px_var(--accent)]",
                       )}

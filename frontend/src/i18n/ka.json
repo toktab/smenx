@@ -306,5 +306,16 @@
   "calls.numbers.edit": "შეცვლა",
   "calls.numbers.undo": "გადამოწმების გაუქმება",
   "calls.numbers.toCheck": "{n} ნომერი გადასამოწმებელი",
-  "calls.numbers.saved": "ნომერი შენახულია"
+  "calls.numbers.saved": "ნომერი შენახულია",
+
+  "app.ready": "სისტემა მზადაა",
+  "app.notReady": "საჭიროა შემოწმება",
+  "calls.callNow": "დარეკვა",
+  "calls.summary": "მოკლე შინაარსი",
+  "calls.kpi.today": "დღეს",
+  "calls.kpi.numbers": "ნომერი შესამოწმებელი",
+  "calls.kpi.unread": "ახალი",
+  "calls.kpi.total": "სულ ზარი",
+  "home.pageSub": "აუდიო და ვიდეო ტექსტად",
+  "settings.autosave": "ცვლილებები ინახება ავტომატურად"
 }

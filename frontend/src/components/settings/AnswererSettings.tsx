@@ -41,7 +41,7 @@ export function AnswererSettingsModal() {
   return (
     <Modal open={open} onClose={close} label={t("ans.settings")} className="max-w-2xl">
       <div className="mb-4 flex items-center gap-2">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent">
+        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-soft text-accent">
           <Bot size={18} />
         </div>
         <div>

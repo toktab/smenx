@@ -33,7 +33,7 @@ export const SERVER_KEYS = [
 export const useSettings = create<SettingsState>()(
   persist(
     (set) => ({
-      theme: "dark",
+      theme: "light",
       language: "ka",
       playback_rate: 1,
       font_size: 20,

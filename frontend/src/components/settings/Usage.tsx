@@ -55,7 +55,7 @@ export function Usage() {
           <Loader2 size={18} className="animate-spin" />
         </div>
       ) : !u?.ok ? (
-        <div className="rounded-[10px] bg-danger/10 p-3 text-danger">{u?.message ?? (q.error as Error)?.message ?? t("models.offline")}</div>
+        <div className="rounded-lg bg-danger/10 p-3 text-danger">{u?.message ?? (q.error as Error)?.message ?? t("models.offline")}</div>
       ) : (
         <>
           <div className="flex items-center justify-between">
@@ -74,11 +74,11 @@ export function Usage() {
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-[10px] bg-surface-2 p-3">
+            <div className="rounded-lg bg-surface-2 p-3">
               <div className="text-xs text-muted">{t("usage.left")}</div>
               <div className="tabular mt-0.5 text-lg font-semibold">{u.credits_left.toLocaleString()}</div>
             </div>
-            <div className="rounded-[10px] bg-surface-2 p-3">
+            <div className="rounded-lg bg-surface-2 p-3">
               <div className="text-xs text-muted">{t("usage.minutes")}</div>
               <div className="tabular mt-0.5 text-lg font-semibold">{u.minutes_left != null ? `≈ ${fmtMin(u.minutes_left)}` : "—"}</div>
             </div>

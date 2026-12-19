@@ -306,5 +306,16 @@
   "calls.numbers.edit": "Change",
   "calls.numbers.undo": "Undo check",
   "calls.numbers.toCheck": "{n} numbers to check",
-  "calls.numbers.saved": "Number saved"
+  "calls.numbers.saved": "Number saved",
+
+  "app.ready": "System ready",
+  "app.notReady": "Needs attention",
+  "calls.callNow": "Call",
+  "calls.summary": "Summary",
+  "calls.kpi.today": "Today",
+  "calls.kpi.numbers": "Numbers to check",
+  "calls.kpi.unread": "New",
+  "calls.kpi.total": "All calls",
+  "home.pageSub": "Audio and video to text",
+  "settings.autosave": "Changes are saved automatically"
 }

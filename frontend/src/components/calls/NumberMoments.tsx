@@ -7,12 +7,13 @@ import { formatTime } from "../../lib/format";
 import type { CallPlayerState } from "./CallPlayer";
 import { toast } from "../ui/Toasts";
 
-const statusColor: Record<CallNumber["status"], string> = {
-  ok: "var(--success)",
-  incomplete: "var(--warning)",
-  too_long: "var(--warning)",
-  unclear: "var(--danger)",
-  check: "var(--text-muted)",
+// missing digits / unclear = red, too many = orange, right length = green
+const statusTag: Record<CallNumber["status"], string> = {
+  ok: "tag-green",
+  incomplete: "tag-red",
+  too_long: "tag-orange",
+  unclear: "tag-red",
+  check: "",
 };
 
 /**
@@ -24,14 +25,14 @@ export function NumberMoments({ c, p }: { c: Call; p: CallPlayerState }) {
   const items = c.numbers ?? [];
   if (!items.length) return null;
   return (
-    <div className="card space-y-3 p-5">
-      <div>
-        <h3 className="flex items-center gap-2 text-base">
-          <Hash size={16} /> {t("calls.numbers.title")}
-        </h3>
-        <p className="mt-0.5 text-xs text-muted">{t("calls.numbers.hint")}</p>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+        <div className="lbl flex items-center gap-1.5">
+          <Hash size={12} /> {t("calls.numbers.title")}
+        </div>
+        <span className="text-xs text-muted">{t("calls.numbers.hint")}</span>
       </div>
-      <div className="space-y-2">
+      <div className="overflow-hidden rounded-lg border border-line">
         {items.map((m) => (
           <NumberRow key={m.key} c={c} m={m} p={p} />
         ))}
@@ -61,10 +62,10 @@ function NumberRow({ c, m, p }: { c: Call; m: CallNumber; p: CallPlayerState }) 
     );
 
   return (
-    <div className={clsx("rounded-[12px] border px-3 py-2.5", m.verified ? "border-[var(--success)]" : "border-line")}>
+    <div className={clsx("border-b border-[var(--row-line)] px-3 py-2.5 last:border-b-0", m.verified && "bg-[var(--green-soft)]")}>
       <div className="flex flex-wrap items-center gap-3">
         <button
-          className="btn btn-icon"
+          className="btn btn-icon h-8 w-8"
           disabled={!p.hasAudio}
           onClick={() => p.playRange(m.key, m.start, m.end)}
           aria-label={playingThis ? t("calls.numbers.stop") : t("calls.numbers.play")}
@@ -79,27 +80,31 @@ function NumberRow({ c, m, p }: { c: Call; m: CallNumber; p: CallPlayerState }) 
               {formatTime(m.start * 1000)}–{formatTime(m.end * 1000)}
             </span>
             {m.verified ? (
-              <span className="tabular text-lg font-semibold">{m.verified}</span>
+              <span className="ph ph-ok text-[15px]">{m.verified}</span>
             ) : (
               <span className="text-sm">
                 <span className="text-muted">{t("calls.numbers.heard")}: </span>
-                {m.heard ? <span className="tabular text-lg font-semibold">{m.heard}</span> : <span className="italic text-muted">{t("calls.numbers.notUnderstood")}</span>}
+                {m.heard ? (
+                  <span className={clsx("ph text-[15px]", (m.status === "incomplete" || m.status === "unclear") && "ph-missing")}>{m.heard}</span>
+                ) : (
+                  <span className="italic text-muted">{t("calls.numbers.notUnderstood")}</span>
+                )}
               </span>
             )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
             {m.verified ? (
-              <span className="chip" style={{ color: "var(--success)" }}>
+              <span className="tag tag-green">
                 <Check size={12} /> {t("calls.numbers.verified")}
                 {m.heard && m.heard !== m.verified && <span className="text-muted"> · {t("calls.numbers.heard")}: {m.heard}</span>}
               </span>
             ) : (
-              <span className="chip" style={{ color: statusColor[m.status] }}>
+              <span className={clsx("tag", statusTag[m.status])}>
                 {m.status !== "ok" && <AlertTriangle size={12} />} {t(`calls.numbers.status.${m.status}` as TKey, vars)}
               </span>
             )}
             {!m.verified && m.low_confidence && m.confidence != null && (
-              <span className="chip" style={{ color: "var(--warning)" }}>
+              <span className="tag tag-orange">
                 {t("calls.numbers.unsure", { pct: Math.round(m.confidence * 100) })}
               </span>
             )}
@@ -130,7 +135,7 @@ function NumberRow({ c, m, p }: { c: Call; m: CallNumber; p: CallPlayerState }) 
           }}
         >
           <input
-            className="input tabular h-9 min-w-48 flex-1"
+            className="input tabular h-9 min-w-48 flex-1 border-[var(--text)] font-semibold [font-family:var(--mono)]"
             inputMode="tel"
             value={value}
             onChange={(e) => setValue(e.target.value)}

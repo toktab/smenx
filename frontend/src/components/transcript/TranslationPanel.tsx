@@ -81,7 +81,7 @@ export function TranslationPanel({ tid, onClose }: { tid: number; onClose: () =>
         ) : (
           <>
             {tr.outdated && (
-              <div className="mb-4 flex items-start gap-2 rounded-xl bg-warning/10 p-3 text-[13px] text-warning">
+              <div className="mb-4 flex items-start gap-2 rounded-lg bg-warning/10 p-3 text-[13px] text-warning">
                 <AlertTriangle size={15} className="mt-0.5 shrink-0" />
                 <div className="flex-1">
                   {t("translate.outdated")}

@@ -91,10 +91,10 @@ export function VerifyStrip({ tid, onJump }: { tid: number; onJump: (index: numb
           transition={{ duration: 0.18, ease: "easeOut" }}
           className="overflow-hidden"
         >
-          <div className="mx-auto max-w-6xl px-4 pb-3 sm:px-6">
+          <div className="w-full px-4 pb-3 sm:px-6">
             <div
               className={clsx(
-                "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-accent/25 bg-accent-soft/40 px-3 py-2 text-[13px]",
+                "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-accent/25 bg-accent-soft/40 px-3 py-2 text-[13px]",
                 run.isPending && "verify-scan",
               )}
             >
@@ -210,7 +210,7 @@ export function FlagPopover({ tid }: { tid: number }) {
       initial={{ opacity: 0, y: -4, scale: 0.97 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ duration: 0.14 }}
-      className="fixed z-50 w-[300px] rounded-2xl border border-border bg-surface p-3 shadow-lg"
+      className="fixed z-50 w-[300px] rounded-lg border border-border bg-surface p-3 shadow-lg"
       style={{ left: pos.left, top: pos.top }}
       role="dialog"
       aria-label={t("verify.title")}

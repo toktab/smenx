@@ -14,12 +14,14 @@ import { useSettings } from "../stores/settingsStore";
 
 const MOODS = ["positive", "neutral", "negative", "angry"];
 const CATS = ["question", "appointment", "callback", "message", "complaint", "other"];
-const moodColor: Record<string, string> = {
-  positive: "var(--success)",
-  neutral: "var(--text-muted)",
-  negative: "var(--warning)",
-  angry: "var(--danger)",
+// soft color only where it matters: happy = green, unhappy = orange
+const moodTag: Record<string, string> = {
+  positive: "tag-green",
+  neutral: "",
+  negative: "tag-orange",
+  angry: "tag-orange",
 };
+const catTag: Record<string, string> = { appointment: "tag-blue", callback: "tag-orange", complaint: "tag-red" };
 
 function duration(s: number | null) {
   if (s == null) return "";
@@ -28,55 +30,55 @@ function duration(s: number | null) {
 
 function CategoryChip({ cat }: { cat: string }) {
   const t = useT();
-  return <span className="chip">{t(`calls.cat.${CATS.includes(cat) ? cat : "other"}` as TKey)}</span>;
+  const key = CATS.includes(cat) ? cat : "other";
+  return <span className={clsx("tag", catTag[key])}>{t(`calls.cat.${key}` as TKey)}</span>;
 }
 
 function CallRow({ c, active, onOpen }: { c: Call; active: boolean; onOpen: () => void }) {
   const t = useT();
   const lang = useSettings((s) => s.language);
   const n = c.note;
+  const number = callbackNumber(c).value;
   return (
     <button
       onClick={onOpen}
+      aria-current={active || undefined}
       className={clsx(
-        "flex w-full items-start gap-3 rounded-[14px] border px-4 py-3 text-left transition-colors",
-        active ? "border-line bg-surface" : "border-transparent hover:border-line hover:bg-surface",
+        "block w-full border-b border-[var(--row-line)] px-4 py-3 text-left transition-colors",
+        active ? "bg-[var(--blue-soft)] shadow-[inset_3px_0_0_var(--blue-edge)]" : "hover:bg-surface-2",
       )}
     >
-      <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-muted">
-        <Phone size={18} />
-        {!c.is_read && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-accent" aria-label="new" />}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className={clsx("truncate", !c.is_read && "font-semibold")}>{n?.client_name || c.caller_number || t("calls.unknownCaller")}</span>
-          {n?.follow_up && <span className="chip" style={{ color: "var(--warning)" }}>{t("calls.followUp")}</span>}
-          {c.status === "live" && <span className="chip" style={{ color: "var(--danger)" }}>● {t("calls.live")}</span>}
-          {c.numbers_open > 0 && <span className="chip" style={{ color: "var(--warning)" }}># {t("calls.numbers.toCheck", { n: c.numbers_open })}</span>}
-        </div>
-        <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
-          <span>{formatDate(c.started_at ?? c.created_at, lang)}</span>
-          {c.duration_s != null && (
-            <>
-              <span>·</span>
-              <span className="tabular">{duration(c.duration_s)}</span>
-            </>
-          )}
-        </div>
-        <div className="mt-1 line-clamp-2 text-sm text-muted">
-          {c.status === "pending" ? (
-            <span className="flex items-center gap-1.5">
-              <Loader2 size={13} className="animate-spin" /> {t("calls.pending")}
-            </span>
-          ) : c.status === "failed" ? (
-            <span className="text-danger">{t("calls.failed")}</span>
-          ) : n?.empty ? (
-            t("calls.noSpeech")
-          ) : (
-            n?.summary
-          )}
-        </div>
-      </div>
+      <span className="flex items-center gap-2">
+        <span className={clsx("min-w-0 flex-1 truncate text-sm", c.is_read ? "font-medium" : "font-bold")}>
+          {!c.is_read && <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[var(--text)] align-middle" aria-label="new" />}
+          {n?.client_name || formatPhone(c.caller_number) || c.caller_number || t("calls.unknownCaller")}
+        </span>
+        {c.status === "live" && <span className="tag tag-red">● {t("calls.live")}</span>}
+        {c.numbers_open > 0 ? (
+          <span className="tag tag-red"># {t("calls.numbers.toCheck", { n: c.numbers_open })}</span>
+        ) : (
+          n?.follow_up && <span className="tag tag-orange">{t("calls.followUp")}</span>
+        )}
+        <span className="tabular shrink-0 text-xs text-muted">{formatDate(c.started_at ?? c.created_at, lang)}</span>
+      </span>
+      <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        {number && <span className="ph text-xs">{number}</span>}
+        {n && !n.empty && <CategoryChip cat={n.category} />}
+        {c.duration_s != null && <span className="tag tabular">{duration(c.duration_s)}</span>}
+      </span>
+      <span className="mt-1.5 line-clamp-2 block text-[13px] leading-relaxed text-[var(--text-2)]">
+        {c.status === "pending" ? (
+          <span className="flex items-center gap-1.5">
+            <Loader2 size={13} className="animate-spin" /> {t("calls.pending")}
+          </span>
+        ) : c.status === "failed" ? (
+          <span className="font-semibold text-red">{t("calls.failed")}</span>
+        ) : n?.empty ? (
+          t("calls.noSpeech")
+        ) : (
+          n?.summary
+        )}
+      </span>
     </button>
   );
 }
@@ -89,24 +91,24 @@ function Field({
   extra,
   moments,
   player,
-  tabular,
+  phone,
 }: {
   label: string;
   value?: string;
   extra?: string;
   moments?: number[];
   player?: CallPlayerState;
-  tabular?: boolean;
+  phone?: boolean;
 }) {
   const t = useT();
   if (!value) return null;
   const jumps = player?.hasAudio ? moments ?? [] : [];
   return (
-    <div className="rounded-[10px] bg-surface-2 px-3 py-2">
-      <div className="text-xs text-muted">{label}</div>
-      <div className={clsx("mt-0.5", tabular && "tabular")}>
-        {value}
-        {extra && <span className="ml-1.5 text-xs text-muted">({extra})</span>}
+    <div className="bg-surface px-3.5 py-3">
+      <div className="lbl">{label}</div>
+      <div className="mt-1 text-[15px] font-semibold">
+        {phone ? <span className="ph text-sm">{value}</span> : value}
+        {extra && <span className="ml-1.5 text-xs font-normal text-muted">({extra})</span>}
       </div>
       {jumps.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
@@ -114,11 +116,12 @@ function Field({
             <button
               key={i}
               type="button"
-              className="text-xs text-[#3b9bff] hover:underline"
+              className="tabular text-xs font-semibold text-blue hover:underline"
               title={`${t("calls.jumpHint")} · ${formatTime(at * 1000)}`}
+              aria-label={`${t("calls.jump")} ${formatTime(at * 1000)}`}
               onClick={() => player!.seek(Math.max(0, at - JUMP_BEFORE_S), true)}
             >
-              {t("calls.jump")} ({i + 1})
+              ▸ {formatTime(at * 1000)}
             </button>
           ))}
         </div>
@@ -150,7 +153,7 @@ function CallDetail({ id, onDeleted }: { id: number; onDeleted: () => void }) {
   const del = useDeleteCall();
   const [confirm, setConfirm] = useState(false);
   const c = q.data?.call;
-  if (!c) return <div className="shimmer h-64" />;
+  if (!c) return <div className="shimmer m-6 h-64" />;
   return <CallDetailBody c={c} onDeleted={onDeleted} mark={mark} redo={redo} del={del} confirm={confirm} setConfirm={setConfirm} lang={lang} />;
 }
 
@@ -190,134 +193,165 @@ function CallDetailBody({
 
   const n = c.note;
   const mood = n && MOODS.includes(n.sentiment) ? n.sentiment : null;
+  const cb = callbackNumber(c);
+  const dial = (c.numbers?.find((x) => x.verified)?.verified || c.callback_digits || c.caller_number || "").replace(/[^\d+]/g, "");
+  const fields = n && !n.empty ? [n.client_name, cb.value, n.wants, n.wanted_time].filter(Boolean).length : 0;
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start gap-3">
-        <div className="mr-auto">
-          <h2 className="text-xl">{n?.client_name || c.caller_number || t("calls.unknownCaller")}</h2>
-          <div className="mt-1 text-sm text-muted">
-            {formatDate(c.started_at ?? c.created_at, lang)}
-            {c.duration_s != null && ` · ${duration(c.duration_s)}`}
-            {c.caller_number && ` · ${c.caller_number}`}
-          </div>
-        </div>
-        <button className="btn btn-ghost" onClick={() => mark.mutate({ id: c.id, is_read: !c.is_read })}>
-          <Check size={16} /> {c.is_read ? t("calls.markUnread") : t("calls.markRead")}
-        </button>
-        <button className="btn btn-ghost btn-icon" aria-label={t("common.delete")} title={t("common.delete")} onClick={() => setConfirm(true)}>
-          <Trash2 size={16} />
-        </button>
-      </div>
-
-      {c.status === "live" && (
-        <div className="flex items-center gap-2" style={{ color: "var(--danger)" }}>
-          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--danger)]" /> {t("calls.live")}
-        </div>
-      )}
-      {c.status === "pending" && (
-        <div className="flex items-center gap-2 text-muted">
-          <Loader2 size={16} className="animate-spin" /> {t("calls.pending")}
-        </div>
-      )}
-      {c.status === "failed" && (
-        <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-danger/10 px-3 py-2 text-sm text-danger">
-          <AlertTriangle size={16} /> <span className="mr-auto">{t("calls.failed")}: {c.error_message}</span>
-          <button className="btn" disabled={redo.isPending} onClick={() => redo.mutate(c.id, { onError: (e) => toast.error(e.message) })}>
-            <RefreshCw size={15} className={clsx(redo.isPending && "animate-spin")} /> {t("calls.retry")}
-          </button>
-        </div>
-      )}
-
-      {n && !n.empty && (
-        <div className="card space-y-4 p-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <CategoryChip cat={n.category} />
-            {mood && (
-              <span className="chip" style={{ color: moodColor[mood] }}>
-                {t(`calls.mood.${mood}` as TKey)}
-              </span>
-            )}
-            {n.follow_up && (
-              <span className="chip" style={{ color: "var(--warning)" }}>
+    <div className="xl:grid xl:h-full xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="scroll-thin space-y-5 px-4 py-5 sm:px-7 xl:overflow-y-auto">
+        <div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="mr-1 text-2xl">{n?.client_name || formatPhone(c.caller_number) || c.caller_number || t("calls.unknownCaller")}</h2>
+            {c.status === "live" && <span className="tag tag-red">● {t("calls.live")}</span>}
+            {n?.follow_up && (
+              <span className="tag tag-orange">
                 <PhoneCall size={12} /> {t("calls.followUp")}
               </span>
             )}
+            {n && !n.empty && <CategoryChip cat={n.category} />}
+            {mood && <span className={clsx("tag", moodTag[mood])}>{t(`calls.mood.${mood}` as TKey)}</span>}
           </div>
-          <p className="text-[17px] leading-relaxed">{n.summary}</p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Field label={t("calls.client")} value={n.client_name} moments={n.moments?.name} player={player} />
-            <Field label={t("calls.callback")} {...callbackNumber(c)} moments={numberMoments(c)} player={player} tabular />
-            <Field label={t("calls.wants")} value={n.wants} moments={n.moments?.wants} player={player} />
-            <Field label={t("calls.when")} value={n.wanted_time} moments={n.moments?.time} player={player} />
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
+            {formatPhone(c.caller_number) && (
+              <span className="ph text-[15px]">
+                <Phone size={13} /> {formatPhone(c.caller_number)}
+              </span>
+            )}
+            <span>{formatDate(c.started_at ?? c.created_at, lang)}</span>
+            {c.duration_s != null && (
+              <>
+                <span>·</span>
+                <span className="tabular">{duration(c.duration_s)}</span>
+              </>
+            )}
           </div>
-          {n.follow_up_action && <Field label={t("calls.action")} value={n.follow_up_action} />}
-          {n.key_points?.length > 0 && (
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {dial && (
+            <a className="btn btn-call" href={`tel:${dial}`}>
+              <Phone size={15} /> {t("calls.callNow")}
+            </a>
+          )}
+          <button className="btn" onClick={() => mark.mutate({ id: c.id, is_read: !c.is_read })}>
+            <Check size={16} /> {c.is_read ? t("calls.markUnread") : t("calls.markRead")}
+          </button>
+          <button className="btn ml-auto" onClick={() => setConfirm(true)}>
+            <Trash2 size={15} /> {t("common.delete")}
+          </button>
+        </div>
+
+        {c.status === "pending" && (
+          <div className="flex items-center gap-2 text-muted">
+            <Loader2 size={16} className="animate-spin" /> {t("calls.pending")}
+          </div>
+        )}
+        {c.status === "failed" && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--red-line)] bg-[var(--red-soft)] px-4 py-3 text-sm font-semibold text-red">
+            <AlertTriangle size={16} /> <span className="mr-auto">{t("calls.failed")}: {c.error_message}</span>
+            <button className="btn" disabled={redo.isPending} onClick={() => redo.mutate(c.id, { onError: (e) => toast.error(e.message) })}>
+              <RefreshCw size={15} className={clsx(redo.isPending && "animate-spin")} /> {t("calls.retry")}
+            </button>
+          </div>
+        )}
+
+        {n && !n.empty && (
+          <>
+            {n.follow_up_action && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[var(--orange-line)] bg-[var(--orange-soft)] px-4 py-3.5">
+                <div className="lbl text-orange">{t("calls.action")}</div>
+                <div className="min-w-0 flex-1 text-[15px] font-semibold">{n.follow_up_action}</div>
+              </div>
+            )}
             <div>
-              <div className="mb-1 text-xs text-muted">{t("calls.keyPoints")}</div>
-              <ul className="list-disc space-y-1 pl-5">
-                {n.key_points.map((p, i) => (
-                  <li key={i}>{p}</li>
-                ))}
-              </ul>
+              <div className="lbl mb-2">{t("calls.summary")}</div>
+              <p className="text-base leading-relaxed">{n.summary}</p>
             </div>
-          )}
-          {c.status === "done" && (
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>{c.note_model}</span>
-              <button className="btn btn-ghost h-7 text-xs" disabled={redo.isPending} onClick={() => redo.mutate(c.id, { onError: (e) => toast.error(e.message) })}>
-                <RefreshCw size={13} className={clsx(redo.isPending && "animate-spin")} /> {t("calls.retry")}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+            {fields > 0 && (
+              <div className="grid gap-px overflow-hidden rounded-lg border border-line bg-[var(--border)] sm:grid-cols-2">
+                <Field label={t("calls.client")} value={n.client_name} moments={n.moments?.name} player={player} />
+                <Field label={t("calls.callback")} {...cb} moments={numberMoments(c)} player={player} phone={!!cb.value && /\d/.test(cb.value)} />
+                <Field label={t("calls.wants")} value={n.wants} moments={n.moments?.wants} player={player} />
+                <Field label={t("calls.when")} value={n.wanted_time} moments={n.moments?.time} player={player} />
+                {fields % 2 === 1 && <div className="hidden bg-surface sm:block" />}
+              </div>
+            )}
+          </>
+        )}
 
-      <NumberMoments c={c} p={player} />
+        <NumberMoments c={c} p={player} />
 
-      <div>
-        <h3 className="mb-2 text-base">{t("calls.conversation")}</h3>
-        <div className="sticky top-0 z-10 mb-3 bg-[var(--bg)] pb-1">
+        {n && !n.empty && n.key_points?.length > 0 && (
+          <div>
+            <div className="lbl mb-2">{t("calls.keyPoints")}</div>
+            <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed">
+              {n.key_points.map((p, i) => (
+                <li key={i}>{p}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {n && c.status === "done" && (
+          <div className="flex items-center gap-4 border-t border-line pt-2.5 text-xs text-muted">
+            <span>{c.note_model}</span>
+            <button className="btn btn-ghost ml-auto h-7 text-xs" disabled={redo.isPending} onClick={() => redo.mutate(c.id, { onError: (e) => toast.error(e.message) })}>
+              <RefreshCw size={13} className={clsx(redo.isPending && "animate-spin")} /> {t("calls.retry")}
+            </button>
+          </div>
+        )}
+      </div>
+
+      <section className="flex flex-col border-t border-line bg-surface-2 xl:min-h-0 xl:border-l xl:border-t-0" aria-label={t("calls.conversation")}>
+        <div className="sticky top-0 z-10 space-y-2 border-b border-line bg-[var(--bg)] px-4 py-3.5 sm:px-5">
+          <div className="lbl">{t("calls.conversation")}</div>
           <CallPlayerBar p={player} />
-          {player.hasAudio && turns.some((x) => x.start != null) && <p className="mt-1 text-xs text-muted">{t("calls.clickToJump")}</p>}
+          {player.hasAudio && turns.some((x) => x.start != null) && <p className="text-xs text-muted">{t("calls.clickToJump")}</p>}
         </div>
-        {turns.length ? (
-          <div className="space-y-2">
-            {turns.map((turn, i) => {
+        <div className="scroll-thin space-y-1 px-3 py-3 sm:px-4 xl:flex-1 xl:overflow-y-auto">
+          {turns.length ? (
+            turns.map((turn, i) => {
               const canJump = player.hasAudio && turn.start != null;
               const muted = turn.role === "ai" ? !player.hearAi : !player.hearClient;
               return (
-                <div key={i} ref={(el) => { turnRefs.current[i] = el; }} className={clsx("flex", turn.role === "ai" ? "justify-start" : "justify-end")}>
+                <div
+                  key={i}
+                  ref={(el) => {
+                    turnRefs.current[i] = el;
+                  }}
+                  role={canJump ? "button" : undefined}
+                  tabIndex={canJump ? 0 : undefined}
+                  onClick={canJump ? () => player.seek(turn.start!, true) : undefined}
+                  onKeyDown={canJump ? (e) => e.key === "Enter" && player.seek(turn.start!, true) : undefined}
+                  className={clsx(
+                    "flex gap-2.5 rounded-md px-1.5 py-1.5 transition-colors",
+                    canJump && "cursor-pointer hover:bg-[var(--surface-3)]",
+                    i === current && "bg-[var(--blue-soft)]",
+                    (muted || turn.ignored) && "opacity-55",
+                  )}
+                >
+                  <span className="tabular w-9 shrink-0 pt-0.5 text-[11px] text-muted">{turn.start != null ? formatTime(turn.start * 1000) : ""}</span>
                   <div
-                    role={canJump ? "button" : undefined}
-                    tabIndex={canJump ? 0 : undefined}
-                    onClick={canJump ? () => player.seek(turn.start!, true) : undefined}
-                    onKeyDown={canJump ? (e) => e.key === "Enter" && player.seek(turn.start!, true) : undefined}
                     className={clsx(
-                      "max-w-[85%] rounded-[14px] px-3.5 py-2 transition-all",
-                      turn.ignored ? "border border-dashed border-[var(--line)] opacity-60" : turn.role === "ai" ? "bg-surface-2" : "bg-accent-soft",
-                      canJump && "cursor-pointer hover:ring-1 hover:ring-[var(--line)]",
-                      i === current && "ring-2 ring-[var(--accent)]",
-                      muted && "opacity-50",
+                      "min-w-0 flex-1 border-l-2 pl-2.5",
+                      turn.ignored ? "border-dashed border-[var(--border-strong)]" : turn.role === "ai" ? "border-[var(--border-strong)]" : "border-[var(--blue-edge)]",
                     )}
                   >
-                    <div className="mb-0.5 flex items-center gap-2 text-xs text-muted">
-                      <span>{turn.role === "ai" ? t("calls.roleAi") : t("calls.roleClient")}</span>
-                      {turn.start != null && <span className="tabular">{formatTime(turn.start * 1000)}</span>}
-                      {turn.interrupted && <span>· {t("calls.interrupted")}</span>}
-                      {turn.partial && <span>· {t("calls.partial")}</span>}
-                      {turn.heard && turn.heard !== turn.text && <span title={turn.heard}>· {t("calls.wordsFixed")}</span>}
-                      {turn.ignored && <span title={turn.ignore_reason}>· {t("calls.ignored")}</span>}
+                    <div className="flex flex-wrap items-center gap-x-2 text-[11px] font-bold tracking-wide text-muted">
+                      <span className={turn.role === "client" ? "text-blue" : undefined}>{turn.role === "ai" ? t("calls.roleAi") : t("calls.roleClient")}</span>
+                      {turn.interrupted && <span className="font-medium">· {t("calls.interrupted")}</span>}
+                      {turn.partial && <span className="font-medium">· {t("calls.partial")}</span>}
+                      {turn.heard && turn.heard !== turn.text && <span className="font-medium" title={turn.heard}>· {t("calls.wordsFixed")}</span>}
+                      {turn.ignored && <span className="font-medium" title={turn.ignore_reason}>· {t("calls.ignored")}</span>}
                     </div>
-                    <FixedText className={clsx(turn.partial && "italic")} text={turn.text} heard={turn.heard} />
+                    <FixedText className={clsx("text-sm leading-relaxed", turn.partial && "italic")} text={turn.text} heard={turn.heard} />
                   </div>
                 </div>
               );
-            })}
-          </div>
-        ) : (
-          <p className="text-muted">{t("calls.noSpeech")}</p>
-        )}
-      </div>
+            })
+          ) : (
+            <p className="px-2 text-muted">{t("calls.noSpeech")}</p>
+          )}
+        </div>
+      </section>
 
       <Modal open={confirm} onClose={() => setConfirm(false)} label={t("common.delete")}>
         <p className="mb-6">{t("calls.deleteConfirm")}</p>
@@ -327,7 +361,7 @@ function CallDetailBody({
           </button>
           <button
             className="btn btn-primary"
-            style={{ background: "var(--danger)" }}
+            style={{ background: "var(--record)", color: "#fff" }}
             onClick={() => {
               setConfirm(false);
               del.mutate(c.id, { onSuccess: onDeleted, onError: (e) => toast.error(e.message) });
@@ -341,41 +375,84 @@ function CallDetailBody({
   );
 }
 
+type Filter = "all" | "followUp" | "unread";
+
 /** Phone calls the AI answered (sent by phone_agent), each with its AI-written note. */
 export default function Calls() {
   const t = useT();
+  const lang = useSettings((s) => s.language);
   const list = useCalls();
-  const items = list.data?.items ?? [];
+  const all = list.data?.items ?? [];
+  const [filter, setFilter] = useState<Filter>("all");
+  const isFollowUp = (c: Call) => !!c.note?.follow_up || c.numbers_open > 0;
+  const items = filter === "followUp" ? all.filter(isFollowUp) : filter === "unread" ? all.filter((c) => !c.is_read) : all;
   const [params] = useSearchParams();
   const [open, setOpen] = useState<number | null>(() => Number(params.get("id")) || null);
   useEffect(() => {
-    if (open == null && items.length) setOpen(items[0].id);
-  }, [open, items]);
+    if (open == null && all.length) setOpen(all[0].id);
+  }, [open, all]);
+
+  const today = new Date().toDateString();
+  const todayCount = all.filter((c) => new Date(c.started_at ?? c.created_at ?? 0).toDateString() === today).length;
+  const followUps = all.filter((c) => c.note?.follow_up).length;
+  const numbersOpen = all.reduce((sum, c) => sum + (c.numbers_open || 0), 0);
+  const unread = list.data?.unread ?? all.filter((c) => !c.is_read).length;
+  const kpis = [
+    { label: t("calls.kpi.today"), value: todayCount, cls: "" },
+    { label: t("calls.followUp"), value: followUps, cls: followUps ? "text-orange" : "" },
+    { label: t("calls.kpi.numbers"), value: numbersOpen, cls: numbersOpen ? "text-red" : "" },
+    { label: t("calls.kpi.unread"), value: unread, cls: "" },
+    { label: t("calls.kpi.total"), value: list.data?.total ?? all.length, cls: "" },
+  ];
+  const tabs: { id: Filter; label: string; n: number }[] = [
+    { id: "all", label: t("lib.all"), n: all.length },
+    { id: "followUp", label: t("calls.followUp"), n: all.filter(isFollowUp).length },
+    { id: "unread", label: t("calls.kpi.unread"), n: unread },
+  ];
 
   return (
-    <div className="scroll-thin flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 pb-24 pt-10 sm:px-6">
-        <h1 className="text-3xl">{t("calls.title")}</h1>
-        <p className="mb-6 mt-1 text-muted">{t("calls.subtitle")}</p>
-        {list.isLoading ? (
-          <div className="space-y-3">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="shimmer h-16" />
-            ))}
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
+      <div className="pagebar shrink-0">
+        <div className="min-w-[220px] border-r border-line px-4 py-3.5 sm:px-6">
+          <h1 className="text-xl">{t("calls.title")}</h1>
+          <div className="mt-0.5 text-xs text-muted">{new Date().toLocaleDateString(lang === "ka" ? "ka-GE" : "en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div>
+        </div>
+        {kpis.map((k) => (
+          <div key={k.label} className="kpi">
+            <div className="lbl">{k.label}</div>
+            <div className={clsx("kpi-value mt-1", k.cls)}>{k.value}</div>
           </div>
-        ) : !items.length ? (
-          <p className="py-16 text-center text-muted">{t("calls.empty")}</p>
-        ) : (
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
-            <div className="space-y-1">
-              {items.map((c) => (
-                <CallRow key={c.id} c={c} active={c.id === open} onOpen={() => setOpen(c.id)} />
+        ))}
+      </div>
+      {list.isLoading ? (
+        <div className="space-y-3 p-6">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="shimmer h-16" />
+          ))}
+        </div>
+      ) : !all.length ? (
+        <p className="px-6 py-16 text-center text-muted">{t("calls.empty")}</p>
+      ) : (
+        <div className="flex-1 lg:grid lg:min-h-0 lg:grid-cols-[340px_minmax(0,1fr)]">
+          <section className="flex flex-col border-b border-line lg:min-h-0 lg:border-b-0 lg:border-r" aria-label={t("calls.title")}>
+            <div className="flex shrink-0 gap-5 border-b border-line px-4">
+              {tabs.map((x) => (
+                <button key={x.id} type="button" className={clsx("tab", filter === x.id && "on")} onClick={() => setFilter(x.id)}>
+                  {x.label} · <span className="tabular">{x.n}</span>
+                </button>
               ))}
             </div>
-            <div>{open != null && <CallDetail key={open} id={open} onDeleted={() => setOpen(null)} />}</div>
-          </div>
-        )}
-      </div>
+            <div className="scroll-thin max-h-[50vh] overflow-y-auto lg:max-h-none lg:flex-1">
+              {items.length ? (
+                items.map((c) => <CallRow key={c.id} c={c} active={c.id === open} onOpen={() => setOpen(c.id)} />)
+              ) : (
+                <p className="px-4 py-10 text-center text-sm text-muted">{t("lib.noResults")}</p>
+              )}
+            </div>
+          </section>
+          <div className="lg:min-h-0 lg:overflow-y-auto xl:overflow-hidden">{open != null && <CallDetail key={open} id={open} onDeleted={() => setOpen(null)} />}</div>
+        </div>
+      )}
     </div>
   );
 }

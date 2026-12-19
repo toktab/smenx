@@ -1,52 +1,90 @@
-/* Design tokens (APP_SPEC section 11). Dark by default. */
+/* Design tokens. v2 "Professional": white page, black text, black primary buttons,
+   soft blue / orange / red / green only on what matters. Light is the default. */
 :root,
-[data-theme="dark"] {
-  --bg: #0e0f13;
-  --surface: #16181f;
-  --surface-2: #1e212a;
-  --border: #2a2e39;
-  --text: #ecedf1;
-  --text-muted: #9097a6;
-  --accent: #7c6cff;
-  --accent-strong: #9a8dff;
-  --accent-soft: rgba(124, 108, 255, 0.18);
+[data-theme="light"] {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #fafafa;
+  --surface-3: #f4f4f5;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --row-line: #f0f0f2;
+  --text: #0a0a0a;
+  --text-2: #3f3f46;
+  --text-muted: #52525b;
+  /* primary = black */
+  --accent: #0a0a0a;
+  --accent-strong: #27272a;
+  --accent-soft: rgba(37, 99, 235, 0.12);
   --on-accent: #ffffff;
-  --record: #ff4d5e;
-  --success: #3dd68c;
-  --warning: #f5b544;
-  --danger: #ff6b7a;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.4);
-  --glass: rgba(22, 24, 31, 0.78);
+  /* soft colors for important things */
+  --blue: #1d4ed8;
+  --blue-line: #93c5fd;
+  --blue-soft: #eff6ff;
+  --blue-edge: #2563eb;
+  --orange: #b45309;
+  --orange-line: #fcd34d;
+  --orange-soft: #fffbeb;
+  --red: #b91c1c;
+  --red-line: #fecaca;
+  --red-soft: #fef2f2;
+  --green: #15803d;
+  --green-line: #86efac;
+  --green-soft: #f0fdf4;
+  --record: #dc2626;
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #b91c1c;
+  --shadow: none;
+  --shadow-lg: 0 16px 40px rgba(10, 10, 10, 0.12);
+  --glass: #ffffff;
+  --hover-word: rgba(10, 10, 10, 0.05);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #0a0a0a;
+  --surface: #111113;
+  --surface-2: #18181b;
+  --surface-3: #202024;
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --row-line: #1f1f23;
+  --text: #fafafa;
+  --text-2: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --accent: #fafafa;
+  --accent-strong: #e4e4e7;
+  --accent-soft: rgba(96, 165, 250, 0.18);
+  --on-accent: #0a0a0a;
+  --blue: #93c5fd;
+  --blue-line: #1e40af;
+  --blue-soft: rgba(37, 99, 235, 0.16);
+  --blue-edge: #60a5fa;
+  --orange: #fbbf24;
+  --orange-line: #92400e;
+  --orange-soft: rgba(217, 119, 6, 0.14);
+  --red: #fca5a5;
+  --red-line: #7f1d1d;
+  --red-soft: rgba(220, 38, 38, 0.14);
+  --green: #86efac;
+  --green-line: #166534;
+  --green-soft: rgba(22, 163, 74, 0.14);
+  --record: #ef4444;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --shadow: none;
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --glass: #0a0a0a;
   --hover-word: rgba(255, 255, 255, 0.06);
   color-scheme: dark;
 }
 
-[data-theme="light"] {
-  --bg: #f7f7fa;
-  --surface: #ffffff;
-  --surface-2: #f0f1f5;
-  --border: #e3e5ec;
-  --text: #14161c;
-  --text-muted: #5e6573;
-  --accent: #5b4bff;
-  --accent-strong: #4a3af0;
-  --accent-soft: rgba(91, 75, 255, 0.12);
-  --on-accent: #ffffff;
-  --record: #e5344a;
-  --success: #12a060;
-  --warning: #b97800;
-  --danger: #d4334a;
-  --shadow: 0 10px 30px rgba(20, 22, 40, 0.08);
-  --shadow-lg: 0 24px 60px rgba(20, 22, 40, 0.14);
-  --glass: rgba(255, 255, 255, 0.8);
-  --hover-word: rgba(20, 22, 28, 0.05);
-  color-scheme: light;
-}
-
 :root {
-  --radius-card: 14px;
-  --radius-btn: 10px;
+  --radius-card: 8px;
+  --radius-btn: 6px;
   --font: "Noto Sans Georgian", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   --transcript-size: 20px;
 }

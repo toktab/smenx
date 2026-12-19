@@ -118,18 +118,17 @@ export function UploadDropzone() {
           handle(e.dataTransfer.files[0]);
         }}
         className={clsx(
-          "card group relative flex min-h-[180px] w-full flex-col items-center justify-center gap-4 overflow-hidden p-8 text-center transition-all duration-200",
-          over ? "border-accent" : "hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--border))]",
+          "panel group relative flex min-h-[150px] w-full flex-col items-center justify-center gap-3 overflow-hidden border-dashed p-6 text-center transition-all duration-200",
+          over ? "border-[var(--blue-edge)] bg-[var(--blue-soft)]" : "border-[var(--border-strong)] hover:border-[var(--text-muted)]",
         )}
-        style={over ? { boxShadow: "0 0 0 4px var(--accent-soft), var(--shadow-lg)" } : undefined}
         aria-label={t("home.upload")}
       >
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-accent-soft text-accent transition-transform duration-200 group-hover:-translate-y-0.5">
-          <CloudUpload size={30} />
+        <div className="flex h-10 w-10 items-center justify-center text-fg transition-transform duration-200 group-hover:-translate-y-0.5">
+          <CloudUpload size={26} />
         </div>
         <div>
-          <div className="text-xl font-semibold">{over ? t("home.uploadDrop") : t("home.upload")}</div>
-          <div className="mt-1 text-sm text-muted">{t("home.uploadHint")}</div>
+          <div className="text-[15px] font-semibold">{over ? t("home.uploadDrop") : t("home.upload")}</div>
+          <div className="mt-1 text-xs text-muted">{t("home.uploadHint")}</div>
         </div>
         <AnimatePresence>
           {busy && (
@@ -139,7 +138,7 @@ export function UploadDropzone() {
                 <span className="tabular">{Math.round((progress ?? 0) * 100)}%</span>
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={Math.round((progress ?? 0) * 100)}>
-                <div className="h-full rounded-full bg-accent transition-[width] duration-150" style={{ width: `${(progress ?? 0) * 100}%` }} />
+                <div className="h-full rounded-full bg-[var(--blue-edge)] transition-[width] duration-150" style={{ width: `${(progress ?? 0) * 100}%` }} />
               </div>
             </motion.div>
           )}

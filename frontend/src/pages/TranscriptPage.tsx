@@ -233,7 +233,7 @@ export default function Transcript() {
       <audio ref={setAudio} src={audioUrl(r.id)} preload="metadata" className="hidden" />
 
       <div className="relative z-10 border-b border-line">
-        <div className="mx-auto max-w-6xl px-4 pb-3 pt-5 sm:px-6">
+        <div className="w-full px-4 pb-3 pt-5 sm:px-6">
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
