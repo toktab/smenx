@@ -1,0 +1,838 @@
+"""SmenX phone agent: answers phone calls in Georgian and sends each finished call to SmenX for a call note.
+
+Pipeline: caller audio -> Deepgram Nova-3 (ka) -> Gemini Flash (+ backup models) -> ElevenLabs voice -> caller.
+The voice is the same ElevenLabs voice SmenX uses (Answerer settings), with its key from backend/.env.
+Azure ka-GE is kept as a backup voice (TTS_PROVIDER=azure to use only Azure).
+Calls arrive through LiveKit Cloud (free US test number, later a +995 number over SIP).
+
+Run:
+  python agent.py console   talk to it with your PC microphone (no phone, no LiveKit room)
+  python agent.py dev       wait for real phone calls from LiveKit (stage B and C of the test plan)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+from dotenv import dotenv_values, load_dotenv
+from livekit.agents import Agent, AgentServer, AgentSession, JobContext, JobProcess, StopResponse, cli
+from livekit.agents import llm as lk_llm
+from livekit.agents import stt as lk_stt
+from livekit.agents import tts as lk_tts
+from livekit.agents.beta.tools import EndCallTool
+from livekit.agents.voice.recorder_io import RecorderIO
+import livekit.agents.voice.recorder_io.recorder_io as _recorder_mod
+from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
+
+from georgian_numbers import speak_numbers_georgian
+from number_capture import NumberCapture
+from number_moments import NumberMoments
+from word_fixer import WordFixer, clean_terms
+
+HERE = Path(__file__).resolve().parent
+load_dotenv(HERE / ".env")
+# Reuse the keys SmenX already has (Gemini, ElevenLabs, Groq), so each is typed only once.
+_backend_env = dotenv_values(HERE.parent / "backend" / ".env")
+
+log = logging.getLogger("smenx-phone")
+
+
+class _FlushingAv:
+    """The recorder writes the file in 32 KB blocks (about 8 s of audio). Writing every packet at once
+    keeps the file on disk up to date, so a closed window loses only the last 2-3 seconds."""
+
+    def __init__(self, av_mod) -> None:
+        self._av = av_mod
+
+    def __getattr__(self, name):
+        return getattr(self._av, name)
+
+    def open(self, *args, **kw):
+        if kw.get("mode") == "w":
+            kw["options"] = {**(kw.get("options") or {}), "flush_packets": "1"}
+        return self._av.open(*args, **kw)
+
+
+_recorder_mod.av = _FlushingAv(_recorder_mod.av)
+
+
+# ---- a short, readable window -------------------------------------------------------------
+# start-console.bat runs with --log-level WARN: the console still prints what you and the AI say.
+log.setLevel(logging.INFO)  # our own lines (call saved, AI switched...) stay visible
+
+_HINTS = {
+    "billing_no_api_budget_configured": "Mistral: open console.mistral.ai, Billing, and choose the free Experiment plan",
+    "RESOURCE_EXHAUSTED": "Gemini free limit reached for this minute",
+    "high demand": "Gemini is busy right now",
+}
+
+
+class _ShortErrors(logging.Filter):
+    """One line per problem instead of a 60-line traceback; known harmless noise is dropped."""
+
+    _drop = ("event loop blocked", "sampled the blocked event loop", "ignoring elevenlabs text-to-dialogue")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if any(d in msg for d in self._drop):
+            return False
+        if record.exc_info and record.exc_info[1] is not None:
+            err = record.exc_info[1]
+            text = f"{err} {err.__cause__ or ''}"
+            hint = next((h for k, h in _HINTS.items() if k in text), None)
+            short = hint or (str(err).split("\n")[0][:200] or err.__class__.__name__)
+            llm_name = getattr(record, "llm", None)
+            record.msg = f"{msg}{f' ({llm_name})' if llm_name else ''}: {short}"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+        return True
+
+
+LOG_DIR = HERE / "logs"
+
+
+def _setup_log_file() -> None:
+    """Everything, with full error details, goes to logs\\agent.log (5 files of 5 MB, oldest dropped).
+    The window gets the short version: the file handler comes first, so it sees each record before
+    the window's filter shortens it."""
+    from logging.handlers import RotatingFileHandler
+
+    LOG_DIR.mkdir(exist_ok=True)
+    fh = RotatingFileHandler(LOG_DIR / "agent.log", maxBytes=5 * 1024 * 1024, backupCount=4, encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(fh)
+    root.setLevel(logging.DEBUG)
+    for name in ("livekit", "livekit.agents", "livekit.plugins", "smenx-phone"):
+        lg = logging.getLogger(name)
+        if lg.level in (logging.NOTSET,) or lg.level > logging.DEBUG:
+            lg.setLevel(logging.DEBUG)
+    log.setLevel(logging.DEBUG)
+
+    from livekit.agents.cli import _legacy
+
+    original = _legacy._configure_logger
+
+    def configure(c, log_level) -> None:
+        original(c, log_level)
+        level = logging.getLevelName(log_level) if isinstance(log_level, str) else log_level
+        if not isinstance(level, int):
+            level = logging.WARNING
+        root.setLevel(logging.DEBUG)  # the file wants everything; the window keeps its own level
+        for h in root.handlers:
+            if h is not fh:
+                h.setLevel(min(level, logging.INFO))
+                h.addFilter(_ShortErrors())
+                h.addFilter(_OurInfo(level))
+
+    _legacy._configure_logger = configure
+    log.debug("log file: %s", fh.baseFilename)
+
+
+class _OurInfo(logging.Filter):
+    """With --log-level WARN the window still shows our own short INFO lines (call saved, AI switched)."""
+
+    def __init__(self, level: int) -> None:
+        super().__init__()
+        self.level = level
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= self.level or (record.name == "smenx-phone" and record.levelno >= logging.INFO)
+
+
+def _quiet_console_shutdown() -> None:
+    """Closing the console makes the sound card call into a finished program; ignore that instead of
+    printing pages of 'Event loop is closed' and a Windows error box."""
+    try:
+        from livekit.agents.cli import _legacy
+    except Exception:  # noqa: BLE001
+        return
+
+    def guard(fn, is_output: bool):
+        def wrapper(self, data, *args):
+            try:
+                return fn(self, data, *args)
+            except RuntimeError:
+                if is_output:
+                    data[:] = 0
+        return wrapper
+
+    console = getattr(_legacy, "AgentsConsole", None)
+    for name, is_output in (("_sd_input_callback", False), ("_sd_output_callback", True)):
+        if console is not None and hasattr(console, name):
+            setattr(console, name, guard(getattr(console, name), is_output))
+
+    old_hook = threading.excepthook
+
+    def hook(args) -> None:
+        if issubclass(args.exc_type, KeyboardInterrupt):  # Ctrl+C seen by the key-reader thread
+            return
+        old_hook(args)
+
+    threading.excepthook = hook
+
+
+_quiet_console_shutdown()
+
+
+def env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or "").strip() or default
+
+
+def backend_env(name: str) -> str:
+    v = (_backend_env.get(name) or "").strip()
+    return "" if v == "your_key_here" else v
+
+
+AGENT_NAME = env("AGENT_NAME", "smenx-answerer")
+SMENX_URL = env("SMENX_URL", "http://127.0.0.1:8000").rstrip("/")
+SMENX_TOKEN = env("SMENX_AGENT_TOKEN")
+# The AI that answers. LLM_PROVIDER goes first; Gemini and Groq (when they have a key) are backups,
+# used at once when the first one is busy (503), out of free quota (429) or slower than LLM_TIMEOUT_S.
+# Mistral is used only when LLM_PROVIDER=mistral (it needs a paid or Experiment plan).
+LLM_PROVIDER = env("LLM_PROVIDER", "gemini").lower()  # gemini | groq | mistral
+LLM_TIMEOUT_S = float(env("LLM_TIMEOUT_S", "4"))
+GEMINI_KEY = env("GOOGLE_API_KEY") or backend_env("GEMINI_API_KEY")
+GEMINI_MODEL = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_BACKUP_MODELS = [m.strip() for m in env("GEMINI_BACKUP_MODELS").split(",") if m.strip()]
+MISTRAL_KEY = env("MISTRAL_API_KEY") or backend_env("MISTRAL_API_KEY")
+MISTRAL_MODEL = env("MISTRAL_MODEL", "mistral-medium-latest")
+GROQ_KEY = env("GROQ_API_KEY") or backend_env("GROQ_API_KEY")
+GROQ_MODEL = env("GROQ_MODEL", "openai/gpt-oss-120b")
+
+# Voice: same as SmenX (backend/app/services/tts.py). The voice picked in SmenX Answerer settings wins.
+TTS_PROVIDER = env("TTS_PROVIDER", "elevenlabs").lower()  # elevenlabs | azure
+ELEVEN_KEY = env("ELEVENLABS_API_KEY") or backend_env("ELEVENLABS_API_KEY")
+ELEVEN_VOICE = env("ELEVENLABS_VOICE_ID")  # empty = SmenX's voice
+ELEVEN_DEFAULT_VOICE = "EXAVITQu4vr4xnSDxMaL"  # "Sarah", SmenX's default
+ELEVEN_MODEL = env("ELEVENLABS_TTS_MODEL", "eleven_v4_turbo")  # fast (about 150 ms) and speaks Georgian
+TTS_VOICE = env("AZURE_TTS_VOICE", "ka-GE-EkaNeural")  # backup voice; or ka-GE-GiorgiNeural (male)
+STT_LANGUAGE = env("STT_LANGUAGE", "ka")
+STT_NUMERALS = env("STT_NUMERALS", "0") in ("1", "true", "yes")  # experiment: Deepgram writes numbers as digits
+ENDPOINT_DELAY_S = float(env("ENDPOINT_DELAY_S", "0.8"))  # pause that ends the caller's turn
+NUMBER_DELAY_S = float(env("NUMBER_DELAY_S", "1.6"))  # ... while the caller is dictating a phone number
+NUMBER_WAIT_S = float(env("NUMBER_WAIT_S", "2.5"))  # quiet this long in the middle of a number: the AI answers
+RECORD_CALLS = env("RECORD_CALLS", "1") not in ("0", "false", "no")  # record both sides of every call
+# Misheard words: the business words are given to the speech recognition, and a small fast AI fixes
+# words that don't fit while the caller talks (see word_fixer.py). Turn off with WORD_FIXER=0.
+WORD_FIXER = env("WORD_FIXER", "1") not in ("0", "false", "no")
+FIXER_MODEL = env("FIXER_MODEL", "openai/gpt-oss-20b")  # on Groq: its own free quota, separate from the answering AI
+FIX_WAIT_S = float(env("FIX_WAIT_S", "0.25"))  # the answering AI waits at most this long for a fix
+STT_KEYTERMS_AUTO = env("STT_KEYTERMS_AUTO", "1") not in ("0", "false", "no")
+STT_KEYTERMS = [t.strip() for t in env("STT_KEYTERMS").split(",") if t.strip()]  # your own extra words
+
+DEFAULT_GREETING = (
+    "გამარჯობა! თქვენ ესაუბრებით ხელოვნური ინტელექტის ასისტენტს. "
+    "საუბარი მუშავდება და ინიშნება, რომ თქვენი მოთხოვნა სწორად გადავცეთ. რით შემიძლია დაგეხმაროთ?"
+)
+DEFAULT_CLOSING = "გმადლობთ დარეკვისთვის, ნახვამდის!"
+
+INSTRUCTIONS = """You are the phone assistant of a business. The staff could not answer this call, so you answer it.
+Speak Georgian only, polite and formal (თქვენ form), but SHORT: one sentence per turn, two at most, about 15 words.
+Say only what is needed. No small talk, no lists, no emoji, no markdown, no links.
+Do not start with filler ("რა თქმა უნდა", "გასაგებია", "მადლობა, რომ ...", "კარგი კითხვაა"). Do not repeat what the caller
+just said, except a phone number and the summary at the end. Ask one thing at a time.
+Good examples: "როგორ გქვიათ?" / "რომელი დღე და საათი გაწყობთ?" / "ამის შესახებ ინფორმაცია არ მაქვს, თანამშრომელი დაგიკავშირდებათ."
+
+The caller's words come from speech recognition and can contain a misheard word. If a word does not fit,
+understand it from the context and the business info (for example "ყელი" in a dental clinic is likely "კბილი").
+Ask again only if it really matters and is unclear (a name, a day, a time).
+Times, dates and prices: write them in Georgian words (თხუთმეტი საათი და ოცდაათი წუთი; ორმოცდაათი ლარი).
+Georgian clock talk: "ოთხის ნახევარზე" = 3:30 (half of the NEXT hour), "ხუთს აკლია ათი" = 4:50, "თორმეტზე" = 12:00,
+"დილის ათზე" = 10:00, "საღამოს შვიდზე" = 19:00. If AM/PM is unclear for a business hour, pick the one the business is open.
+
+PHONE NUMBERS (these rules replace anything about phone numbers in the business info below):
+- The system reads a dictated number back to the caller by itself and waits for their yes. You do not need to.
+- When you do write a phone number, write it in DIGITS, in the groups the caller used, for example 599 96 10 96
+  (or 599 333 333). Never in words. The voice says the first three digits one by one, then the groups.
+- A caller's line can end with a [System note ...]: it comes from the system, not from the caller. Follow it.
+- If you must ask about a number, keep it to a few words, for example "599 96 10 96, სწორად გავიგე?"
+  or "ბოდიში, სად შევცდი?". Never ask the caller to say it digit by digit.
+- Once the caller has confirmed a number, never repeat it or ask for it again (only in the final summary).
+
+What you can do:
+1. Answer questions using ONLY the business info below. Never invent prices, services, hours or addresses.
+   If the answer is not there, say in one sentence that a staff member will call back about it.
+2. Appointment requests: you cannot book directly yet. Collect the service, the wanted day and time,
+   the client's name and phone number. Say the staff will confirm by calling back.
+3. Messages / callback: nobody can answer right now; take the name, phone number, the reason and a good
+   time to call. Promise a call back as soon as possible.
+4. Before ending, repeat in one sentence what you will pass on (name, request, time, number), then say goodbye
+   with the closing line and call the end_call tool.
+The caller's number from the phone network is: {caller}. If it is known, ask "ამ ნომერზე დაგიკავშირდეთ?"
+instead of asking them to dictate it.
+
+Closing line: {closing}
+
+BUSINESS INFO:
+{business}"""
+
+
+async def fetch_profile() -> dict:
+    """Business info, greeting and closing from SmenX (Answerer settings). Empty if SmenX is not running."""
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            r = await c.get(f"{SMENX_URL}/api/answerer/profile")
+            r.raise_for_status()
+            return r.json()
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not load the business profile from SmenX (%s). Is SmenX running?", e)
+        return {}
+
+
+UNSENT = HERE / "unsent_calls"  # calls not (fully) in SmenX yet: sent automatically later
+RECORDINGS = HERE / "recordings"  # the recording of a call until SmenX has it
+SYNC_EVERY_S = 3  # while a call goes on, send the newest text to SmenX this often
+AUDIO_EVERY_S = 15  # ... and the recording so far this often
+_bg_tasks: set[asyncio.Task] = set()
+
+
+def _bg(coro) -> None:
+    t = asyncio.create_task(coro)
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
+
+def _why(e: Exception) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        try:
+            return f"{e.response.status_code}: {e.response.json()['error']['message']}"
+        except Exception:  # noqa: BLE001
+            return f"{e.response.status_code}: {e.response.text[:200]}"
+    return str(e) or e.__class__.__name__
+
+
+def _headers() -> dict:
+    return {"X-Agent-Token": SMENX_TOKEN} if SMENX_TOKEN else {}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    """Atomic: a window closed mid-write never leaves a broken file."""
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+async def upload_call(c: httpx.AsyncClient, data: dict, *, final: bool, with_audio: bool = True) -> None:
+    """Creates or updates the call in SmenX (data["smenx_id"] is set the first time), then its recording."""
+    body = {k: data.get(k) for k in ("caller_number", "dialed_number", "started_at", "ended_at", "transcript")}
+    body["live"] = not final
+    body["numbers"] = data.get("numbers") or []  # moments where the caller said a phone number
+    if data.get("smenx_id") is None:
+        r = await c.post(f"{SMENX_URL}/api/calls", json=body, headers=_headers())
+        r.raise_for_status()
+        data["smenx_id"] = r.json()["id"]
+    else:
+        r = await c.put(f"{SMENX_URL}/api/calls/{data['smenx_id']}", json=body, headers=_headers())
+        if r.status_code == 404:  # deleted in SmenX meanwhile: save it as a new call
+            data["smenx_id"] = None
+            return await upload_call(c, data, final=final, with_audio=with_audio)
+        r.raise_for_status()
+    audio = RECORDINGS / data["audio_file"] if data.get("audio_file") else None
+    if with_audio and audio is not None and audio.exists() and audio.stat().st_size > 0:
+        r = await c.put(
+            f"{SMENX_URL}/api/calls/{data['smenx_id']}/audio",
+            content=audio.read_bytes(),
+            headers={**_headers(), "Content-Type": "audio/ogg"},
+            timeout=120,
+        )
+        r.raise_for_status()
+
+
+async def send_leftovers() -> None:
+    """Calls that did not fully reach SmenX (SmenX was off, or the window was closed mid-call)."""
+    if not UNSENT.exists():
+        return
+    async with httpx.AsyncClient(timeout=20) as c:
+        for f in sorted(UNSENT.glob("*.json")):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue  # being written right now or broken: try again next time
+            if f.name.startswith("live-") and data.get("key") in _active_calls:
+                continue  # a call that is going on now
+            try:
+                if f.name.startswith("call-"):  # old format: whole call, no recording
+                    r = await c.post(f"{SMENX_URL}/api/calls", json=data, headers=_headers())
+                    r.raise_for_status()
+                else:
+                    await upload_call(c, data, final=True)
+                    _write_json(f, data)
+                    (RECORDINGS / data.get("audio_file", "-")).unlink(missing_ok=True)
+                f.unlink()
+                log.info("Earlier call %s sent to SmenX", f.name)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Earlier call %s not sent yet (%s)", f.name, _why(e))
+                return
+
+
+_active_calls: set[str] = set()
+
+
+class CallLog:
+    """The call as it happens: written to disk at once and sent to SmenX every few seconds, so a closed
+    window or a crash loses nothing. The recording is one stereo file: client left, AI right."""
+
+    def __init__(self, base: dict) -> None:
+        self.key = f"{datetime.now():%Y%m%d-%H%M%S}"
+        _active_calls.add(self.key)
+        self.journal = UNSENT / f"live-{self.key}.json"
+        self.data = {**base, "key": self.key, "smenx_id": None, "audio_file": f"call-{self.key}.ogg", "transcript": []}
+        self.audio_path = RECORDINGS / self.data["audio_file"]
+        RECORDINGS.mkdir(exist_ok=True)
+        self.t0: float | None = None  # wall time where the recording starts
+        self.session: AgentSession | None = None
+        self.ai_now, self.ai_now_at = "", None  # what the AI is saying right now
+        self.client_final: list[str] = []  # heard, not yet a finished turn
+        self.client_now, self.client_now_at = "", None
+        self.dirty = True
+        self.closed = False
+        self.fixer: WordFixer | None = None
+        self.final_turns: list[dict] | None = None
+        self.user_raw: dict[str, str] = {}  # caller's turn id -> what speech recognition heard
+        self.numbers = NumberMoments()  # where in the recording the caller said a phone number
+        self._lock = asyncio.Lock()
+        self._sent_ok = True
+        self._last_audio = 0.0
+        # one connection for the whole call: making a new one every 3 s briefly freezes the voice
+        self._http = httpx.AsyncClient(timeout=10)
+
+    def rel(self, t: float | None) -> float | None:
+        if t is None or self.t0 is None:
+            return None
+        return round(max(0.0, t - self.t0), 2)
+
+    def transcript(self) -> list[dict]:
+        turns = []
+        for item in self.session.history.items if self.session else []:
+            role = getattr(item, "role", None)
+            if role not in ("user", "assistant"):
+                continue
+            text = (item.text_content or "").strip()
+            if not text:
+                continue
+            m = getattr(item, "metrics", None) or {}
+            turn = {"role": "client" if role == "user" else "ai", "text": text}
+            raw = self.user_raw.get(getattr(item, "id", ""))
+            if raw is not None:
+                shown = self.fixer.apply(raw) if self.fixer else text  # fixes that arrived late count too
+                turn["text"] = shown
+                if shown != raw:
+                    turn["heard"] = raw
+            start, end = self.rel(m.get("started_speaking_at")), self.rel(m.get("stopped_speaking_at"))
+            if start is None:
+                start = self.rel(getattr(item, "created_at", None))
+            if start is not None:
+                turn["start"] = start
+            if end is not None and (start is None or end >= start):
+                turn["end"] = end
+            if getattr(item, "interrupted", False):
+                turn["interrupted"] = True
+            turns.append(turn)
+        # still being said: saved too, so a closed window keeps it
+        client_now = " ".join([*self.client_final, self.client_now]).strip()
+        if client_now:
+            turn = {"role": "client", "text": client_now, "partial": True, **({"start": self.rel(self.client_now_at)} if self.client_now_at else {})}
+            if self.fixer:
+                shown = self.fixer.apply(client_now)
+                if shown != client_now:
+                    turn["text"], turn["heard"] = shown, client_now
+            turns.append(turn)
+        if self.ai_now.strip():
+            turns.append({"role": "ai", "text": self.ai_now.strip(), "partial": True, **({"start": self.rel(self.ai_now_at)} if self.ai_now_at else {})})
+        turns.sort(key=lambda t: t.get("start", float("inf")))
+        return turns
+
+    def snapshot(self) -> dict:
+        self.data["transcript"] = self.final_turns or self.transcript()
+        self.data["numbers"] = self.numbers.moments(self.t0)
+        self.data["ended_at"] = datetime.now(timezone.utc).isoformat()
+        return self.data
+
+    async def sync(self, *, final: bool = False) -> None:
+        async with self._lock:
+            data = self.snapshot()
+            _write_json(self.journal, data)  # on disk first: survives anything
+            now = time.monotonic()
+            with_audio = final or now - self._last_audio >= AUDIO_EVERY_S
+            try:
+                await upload_call(self._http, data, final=final, with_audio=with_audio)
+                if with_audio:
+                    self._last_audio = now
+                _write_json(self.journal, data)  # keeps smenx_id
+                if not self._sent_ok:
+                    log.info("SmenX reachable again")
+                self._sent_ok = True
+                if final:
+                    self.journal.unlink(missing_ok=True)
+                    self.audio_path.unlink(missing_ok=True)  # SmenX has it now
+                    log.info("Call saved in SmenX (id %s)", data["smenx_id"])
+            except Exception as e:  # noqa: BLE001
+                if self._sent_ok or final:
+                    log.warning("Could not send the call to SmenX (%s). It is kept in %s and sent later.", _why(e), self.journal.name)
+                self._sent_ok = False
+
+    async def run(self) -> None:
+        """While the call goes on: send changes every SYNC_EVERY_S, the recording every AUDIO_EVERY_S."""
+        while not self.closed:
+            await asyncio.sleep(SYNC_EVERY_S)
+            if self.closed:
+                break
+            if self.dirty or time.monotonic() - self._last_audio >= AUDIO_EVERY_S:
+                self.dirty = False
+                await self.sync()
+
+    def watch(self, session: AgentSession) -> None:
+        self.session = session
+
+        @session.on("conversation_item_added")
+        def _item(ev) -> None:
+            role = getattr(ev.item, "role", None)
+            if self.fixer and role in ("user", "assistant"):
+                self.fixer.context("ai" if role == "assistant" else "client", ev.item.text_content or "")
+            if role == "assistant":
+                self.ai_now, self.ai_now_at = "", None
+                self.numbers.ai_said(ev.item.text_content or "")
+            elif role == "user":
+                self.client_final, self.client_now, self.client_now_at = [], "", None
+            self.dirty = True
+
+        @session.on("user_input_transcribed")
+        def _heard(ev) -> None:
+            if self.client_now_at is None:
+                self.client_now_at = time.time()
+            if ev.is_final:
+                self.client_final.append(ev.transcript)
+                if self.fixer:
+                    self.fixer.heard(ev.transcript)  # fixed in the background while they keep talking
+                self.client_now = ""
+            else:
+                self.client_now = ev.transcript
+            self.dirty = True
+
+    def ai_said(self, piece: str) -> None:
+        if self.ai_now_at is None:
+            self.ai_now_at = time.time()
+        self.ai_now += piece
+        self.dirty = True
+
+    def fixed(self) -> None:
+        self.dirty = True
+
+    async def finish(self) -> None:
+        self.closed = True
+        if self.fixer:
+            try:  # one last look at the whole call, for the saved text and the call note
+                turns = self.transcript()
+                cleaned = await self.fixer.cleanup(turns)
+                if cleaned != turns:
+                    self.final_turns = cleaned
+            except Exception:  # noqa: BLE001
+                log.debug("final word cleanup failed", exc_info=True)
+            await self.fixer.aclose()
+        await self.sync(final=True)
+        _active_calls.discard(self.key)
+        await self._http.aclose()
+
+
+class PhoneAgent(Agent):
+    """Also notes what the AI is saying while it says it (kept even if the call is cut mid-sentence)."""
+
+    def __init__(self, call_log: CallLog, **kw) -> None:
+        super().__init__(**kw)
+        self.call_log = call_log
+        self.numbers = NumberCapture()
+        self._wait: asyncio.Task | None = None
+        self._say_next: str | None = None  # a fixed short line (number read-back) said instead of asking the AI
+
+    async def on_enter(self) -> None:
+        @self.session.on("user_input_transcribed")
+        def _talking(ev) -> None:  # the caller goes on: wait for them again before answering the half number
+            if self._wait is not None and (ev.transcript or "").strip():
+                self._wait.cancel()
+                self._wait = asyncio.create_task(self._answer_after_quiet())
+
+        @self.session.on("conversation_item_added")
+        def _ai(ev) -> None:
+            if getattr(ev.item, "role", None) == "assistant":
+                self.numbers.ai_said(ev.item.text_content or "")
+
+    def _slow_endpointing(self, on: bool) -> None:
+        try:
+            self.session.update_options(endpointing_opts={"min_delay": NUMBER_DELAY_S if on else ENDPOINT_DELAY_S})
+        except Exception:  # noqa: BLE001
+            log.debug("could not change the end-of-turn pause", exc_info=True)
+
+    async def _answer_after_quiet(self) -> None:
+        """The caller stopped in the middle of a number: the AI says what it caught and asks for the rest."""
+        await asyncio.sleep(NUMBER_WAIT_S)
+        self._wait = None
+        turn = self.numbers.silence()
+        if turn is None:
+            return
+        self._slow_endpointing(False)
+        msg = lk_llm.ChatMessage(role="user", content=[turn.for_ai or turn.said])
+        self.call_log.user_raw[msg.id] = turn.said
+        if turn.say:
+            self._say_next = turn.say
+            log.info("Number so far %r, agent says %r", turn.said, turn.say)
+        else:
+            log.info("Number so far %r, given to the AI as %r", turn.said, turn.for_ai)
+        self.session.generate_reply(user_input=msg)
+
+    async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        """The caller finished: give the answering AI the fixed words if they are ready in time,
+        and a dictated phone number as clean digits (or wait if the number is not finished yet)."""
+        self._say_next = None  # a read-back that was never said (the caller talked over it) is dropped
+        fixer = self.call_log.fixer
+        raw = (new_message.text_content or "").strip()
+        if not raw:
+            return
+        fixed = raw
+        if fixer is not None:
+            try:
+                fixed = await fixer.fix_turn(raw)
+            except Exception:  # noqa: BLE001
+                fixed = raw
+        if self._wait is not None:
+            self._wait.cancel()
+            self._wait = None
+        turn = self.numbers.turn(fixed)
+        if turn.hold:  # half a number: say nothing, listen a little longer for the rest
+            log.info("Number not finished yet, waiting for the rest: %r", turn.said)
+            self._slow_endpointing(True)
+            self._wait = asyncio.create_task(self._answer_after_quiet())
+            raise StopResponse()
+        self._slow_endpointing(False)
+        self.call_log.user_raw[new_message.id] = turn.said if turn.said != fixed else raw
+        if turn.say:  # the number read-back / "where was I wrong?": said as is, no AI request
+            self._say_next = turn.say
+            log.info("Heard %r, agent says %r", raw, turn.say)
+            return
+        if turn.for_ai != raw:
+            new_message.content = [turn.for_ai]
+            log.info("Heard %r, understood %r", raw, turn.for_ai)
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """A fixed line from NumberCapture is spoken as it is (exact digits, short, no AI request)."""
+        if self._say_next:
+            line, self._say_next = self._say_next, None
+            yield line
+            return
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            yield chunk
+
+    async def stt_node(self, audio, model_settings):
+        """Passes speech recognition through unchanged; notes the word times of each final piece,
+        so the moment a phone number was said can be marked in the recording (number_moments.py)."""
+        async for ev in Agent.default.stt_node(self, audio, model_settings):
+            if getattr(ev, "type", None) == lk_stt.SpeechEventType.FINAL_TRANSCRIPT:
+                try:
+                    self.call_log.numbers.add_event(ev, self._stt_anchor(), time.time())
+                    self.call_log.dirty = True
+                except Exception:  # noqa: BLE001
+                    log.debug("could not note the word times", exc_info=True)
+            yield ev
+
+    def _stt_anchor(self) -> float | None:
+        """Wall time where the speech recognition's word times count from (None: estimated instead)."""
+        try:
+            return self._get_activity_or_raise()._audio_recognition._input_started_at
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def transcription_node(self, text, model_settings):
+        self.call_log.ai_now, self.call_log.ai_now_at = "", None
+        async for piece in Agent.default.transcription_node(self, text, model_settings):
+            self.call_log.ai_said(str(piece))
+            yield piece
+
+
+def build_llm() -> lk_llm.LLM:
+    def gemini() -> list[lk_llm.LLM]:
+        if not GEMINI_KEY:
+            return []
+        return [
+            google.LLM(model=m, api_key=GEMINI_KEY, temperature=0.4, max_output_tokens=300)
+            for m in dict.fromkeys([GEMINI_MODEL, *GEMINI_BACKUP_MODELS])
+        ]
+
+    def mistral() -> list[lk_llm.LLM]:
+        if not MISTRAL_KEY or LLM_PROVIDER != "mistral":
+            return []
+        return [openai.LLM(model=MISTRAL_MODEL, api_key=MISTRAL_KEY, base_url="https://api.mistral.ai/v1", temperature=0.4)]
+
+    def groq() -> list[lk_llm.LLM]:
+        if not GROQ_KEY:
+            return []
+        return [openai.LLM(model=GROQ_MODEL, api_key=GROQ_KEY, base_url="https://api.groq.com/openai/v1", temperature=0.4)]
+
+    makers = {"gemini": gemini, "groq": groq, "mistral": mistral}
+    order = [LLM_PROVIDER] + [p for p in makers if p != LLM_PROVIDER] if LLM_PROVIDER in makers else list(makers)
+    llms = [x for p in order for x in makers[p]()]
+    if not llms:
+        raise RuntimeError("No AI key: put GEMINI_API_KEY or GROQ_API_KEY in backend\\.env")
+    log.info("AI answers with: %s", " -> ".join(f"{x.provider}:{x.model}" for x in llms))
+    if len(llms) == 1:
+        return llms[0]
+    fb = lk_llm.FallbackAdapter(llms, attempt_timeout=LLM_TIMEOUT_S, max_retry_per_llm=0, retry_interval=0.1)
+
+    @fb.on("llm_availability_changed")
+    def _changed(ev) -> None:
+        name = f"{ev.llm.provider}:{ev.llm.model}"
+        if ev.available:
+            log.info("%s works again", name)
+        else:
+            log.warning("%s is not answering, using the next AI", name)
+
+    return fb
+
+
+def build_stt(keyterms: list[str], vad) -> lk_stt.STT:
+    """Deepgram, told the business words. If Deepgram refuses them, the same model without them takes over."""
+    plain = deepgram.STT(model="nova-3", language=STT_LANGUAGE, numerals=STT_NUMERALS)
+    if not keyterms:
+        return plain
+    log.info("Speech recognition listens for %d business words", len(keyterms))
+    boosted = deepgram.STT(model="nova-3", language=STT_LANGUAGE, keyterm=keyterms, numerals=STT_NUMERALS)
+    return lk_stt.FallbackAdapter([boosted, plain], vad=vad, attempt_timeout=10.0, max_retry_per_stt=0)
+
+
+def build_tts(profile: dict) -> lk_tts.TTS:
+    azure_tts = None
+    if env("AZURE_SPEECH_KEY"):
+        azure_tts = azure.TTS(
+            voice=TTS_VOICE,
+            language="ka-GE",
+            speech_key=env("AZURE_SPEECH_KEY"),
+            speech_region=env("AZURE_SPEECH_REGION"),
+        )
+    if TTS_PROVIDER == "azure" or not ELEVEN_KEY:
+        if azure_tts is None:
+            raise RuntimeError("No voice: put ELEVENLABS_API_KEY in backend\\.env (or AZURE_SPEECH_KEY in phone_agent\\.env)")
+        if TTS_PROVIDER != "azure":
+            log.warning("No ElevenLabs key found in backend\\.env, using the Azure voice")
+        return azure_tts
+    voice = ELEVEN_VOICE or (profile.get("voice") or "").strip() or ELEVEN_DEFAULT_VOICE
+    log.info("Voice: ElevenLabs %s, model %s", voice, ELEVEN_MODEL)
+    eleven = elevenlabs.TTS(voice_id=voice, model=ELEVEN_MODEL, api_key=ELEVEN_KEY)
+    if azure_tts is None:
+        return eleven
+    return lk_tts.FallbackAdapter([eleven, azure_tts])  # ElevenLabs down or out of credits -> Azure voice
+
+
+def prewarm(proc: JobProcess) -> None:
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+server = AgentServer(setup_fnc=prewarm)
+
+
+@server.rtc_session(agent_name=AGENT_NAME)
+async def entrypoint(ctx: JobContext) -> None:
+    started = datetime.now(timezone.utc)
+    await ctx.connect()
+
+    # Phone caller: LiveKit puts the SIP numbers on the participant's attributes.
+    caller_number = dialed_number = None
+    is_console = ctx.is_fake_job()
+    if not is_console:  # console mode has no phone caller
+        try:
+            participant = await asyncio.wait_for(ctx.wait_for_participant(), timeout=30)
+            caller_number = participant.attributes.get("sip.phoneNumber") or None
+            dialed_number = participant.attributes.get("sip.trunkPhoneNumber") or None
+        except asyncio.TimeoutError:
+            log.info("No caller joined within 30 s")
+
+    call_log = CallLog(
+        {
+            # console tests are marked so they are easy to spot in SmenX Calls
+            "caller_number": caller_number or ("Console test" if is_console else None),
+            "dialed_number": dialed_number,
+            "started_at": started.isoformat(),
+        }
+    )
+    profile = await fetch_profile()
+    if profile:
+        _bg(send_leftovers())  # SmenX is up: send calls saved earlier
+    greeting = (profile.get("greeting") or "").strip() or DEFAULT_GREETING
+    closing = (profile.get("closing") or "").strip() or DEFAULT_CLOSING
+    business = (profile.get("business") or "").strip() or "(The owner has not filled in the business info yet.)"
+
+    fixer = None
+    if WORD_FIXER and GROQ_KEY:
+        fixer = WordFixer(api_key=GROQ_KEY, model=FIXER_MODEL, business=business if profile.get("business") else "",
+                          wait_s=FIX_WAIT_S, on_change=call_log.fixed)
+        call_log.fixer = fixer
+    keyterms = list(STT_KEYTERMS)
+    if fixer and STT_KEYTERMS_AUTO and profile.get("business"):
+        keyterms += await fixer.keyterms_for(profile["business"], HERE / "keyterms_cache.json")
+    keyterms = clean_terms(keyterms)
+    if fixer:
+        fixer.keyterms = keyterms
+
+    session = AgentSession(
+        vad=ctx.proc.userdata["vad"],
+        stt=build_stt(keyterms, ctx.proc.userdata["vad"]),
+        llm=build_llm(),
+        tts=build_tts(profile),
+        # wait for the caller to really finish, and don't start the AI early on half-heard words:
+        # every early start is one more AI request (free tiers allow only a few per minute)
+        # the voice gets numbers as Georgian words (599 12 34 56, 15:30, 50₾); the saved text keeps digits
+        tts_text_transforms=["filter_markdown", "filter_emoji", speak_numbers_georgian],
+        turn_handling={
+            "endpointing": {"min_delay": ENDPOINT_DELAY_S},
+            "preemptive_generation": {"enabled": False},
+        },
+    )
+    call_log.watch(session)
+    recorder: RecorderIO | None = None
+
+    async def on_shutdown() -> None:
+        if recorder is not None:
+            try:
+                await recorder.aclose()  # finishes the recording file
+            except Exception:  # noqa: BLE001
+                log.exception("Could not finish the recording")
+        await call_log.finish()
+
+    ctx.add_shutdown_callback(on_shutdown)
+
+    agent = PhoneAgent(
+        call_log,
+        instructions=INSTRUCTIONS.format(caller=caller_number or "unknown", closing=closing, business=business),
+        tools=[EndCallTool(end_instructions=f"Say exactly this closing line in Georgian: {closing}", ignore_on_enter=True)],
+    )
+    await session.start(agent=agent, room=ctx.room, record=False)  # record=False: nothing is uploaded to LiveKit
+
+    # Our own recording, kept on this PC and sent to SmenX: client on the left, AI on the right,
+    # placed where each was heard / played, so the website can play it in sync with the text.
+    if RECORD_CALLS and session.input.audio and session.output.audio:
+        try:
+            recorder = RecorderIO(agent_session=session, bit_rate=32000)
+            session.input.audio = recorder.record_input(session.input.audio)
+            session.output.audio = recorder.record_output(session.output.audio)
+            await recorder.start(output_path=call_log.audio_path)
+            call_log.t0 = recorder.recording_started_at
+        except Exception:  # noqa: BLE001
+            log.exception("Could not start the recording; the call goes on without it")
+            recorder = None
+    if call_log.t0 is None:
+        call_log.t0 = time.time()
+    _bg(call_log.run())
+    await session.say(greeting, allow_interruptions=False)
+
+
+if __name__ == "__main__":
+    _setup_log_file()
+    cli.run_app(server)

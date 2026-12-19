@@ -1,0 +1,13 @@
+{
+  "dispatch_rule": {
+    "rule": {
+      "dispatch_rule_individual": {
+        "room_prefix": "call-"
+      }
+    },
+    "name": "SmenX answerer",
+    "room_config": {
+      "agents": [{ "agent_name": "smenx-answerer" }]
+    }
+  }
+}
