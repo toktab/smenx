@@ -25,6 +25,7 @@ from ..errors import ApiError
 from ..models import AppSetting, CallNote
 from ..services import ai_llm as ai
 from ..services import call_rescribe
+from ..services.call_moments import number_digits
 
 router = APIRouter(tags=["calls"])
 log = logging.getLogger("calls")
@@ -106,6 +107,9 @@ def _out(c: CallNote, full: bool = True) -> dict:
         "created_at": c.created_at.isoformat() if c.created_at else None,
     }
     nums = c.numbers or []
+    # the callback number for the summary, digits only (the note AI sometimes writes words: "ხუთი ცხრა 96")
+    digits, extra = number_digits((c.note or {}).get("callback_number"))
+    d["callback_digits"], d["callback_extra"] = digits, extra
     d["numbers_count"] = len(nums)
     d["numbers_open"] = sum(1 for n in nums if not n.get("verified"))  # not checked by a person yet
     if full:

@@ -261,6 +261,8 @@
   "calls.retry": "თავიდან ცდა",
   "calls.followUp": "გადასარეკია",
   "calls.client": "სახელი",
+  "calls.jump": "გადაახვიე",
+  "calls.jumpHint": "გადაახვიე ჩანაწერი იმ მომენტზე, როცა აბონენტმა ეს თქვა",
   "calls.callback": "საკონტაქტო ნომერი",
   "calls.wants": "სურს",
   "calls.when": "როდის",

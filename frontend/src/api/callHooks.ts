@@ -16,6 +16,8 @@ export interface CallNoteBody {
   follow_up_action?: string;
   key_points: string[];
   empty?: boolean;
+  /** Seconds in the recording where the caller said each thing (one per time they said it). */
+  moments?: Partial<Record<"name" | "number" | "wants" | "time", number[]>>;
 }
 
 export interface CallTurn {
@@ -66,6 +68,8 @@ export interface Call {
   updated_at: string | null;
   transcript?: CallTurn[];
   numbers?: CallNumber[];
+  callback_digits?: string; // the note's callback number, digits only
+  callback_extra?: string; // what the note AI wrote in brackets next to it ("not confirmed")
   numbers_count: number;
   numbers_open: number; // not checked by a person yet
 }

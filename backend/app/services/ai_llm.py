@@ -12,6 +12,7 @@ import time
 import httpx
 
 from ..config import get_settings
+from .call_moments import said_moments
 
 log = logging.getLogger("ai")
 
@@ -532,13 +533,24 @@ CALL_NOTE_SYSTEM = """You read the transcript of a phone call between a business
 Write a short, accurate call note for the business owner. Use only what was said in the call; never invent
 names, numbers, dates or prices. If something was not said, leave that field empty.
 Write the note text in {lang_name}. Keep phone numbers, names and times exactly as the client said them.
-"callback_number": the number the client CONFIRMED (they said yes after the assistant read it back), in digits.
+"callback_number": the number the client CONFIRMED (they said yes after the assistant read it back), written ONLY
+with digits (for example 599313710), never with words, even when the client said it in words.
 If a number was read back several times, use the last one the client confirmed, not the earlier wrong ones.
 If no number was confirmed, give the last one heard followed by " (not confirmed)" and set follow_up to true.
 "wanted_time" is the day/time the client asked for (appointment or callback), as said.
 "sentiment" is one of: positive, neutral, negative, angry.
 "category" is one of: question, appointment, callback, message, complaint, other.
-"follow_up" is true when a person from the business must do something (call back, confirm, fix a problem)."""
+"follow_up" is true when a person from the business must do something (call back, confirm, fix a problem).
+"said_at" marks every time the CLIENT said each thing, so the owner can jump to that moment in the recording:
+"name" (their name), "number" (their phone number, every time they said or repeated it, also partly),
+"wants" (the reason they called / what they want), "time" (the day or time they asked for).
+Each item is {{"line": the number in [brackets] of a Client line, "words": the client's exact words for it from that line}}.
+Only Client lines, never AI lines; an empty list when the client never said it."""
+
+_SAID_LIST = {
+    "type": "ARRAY",
+    "items": {"type": "OBJECT", "properties": {"line": {"type": "INTEGER"}, "words": {"type": "STRING"}}, "required": ["line"]},
+}
 
 CALL_NOTE_SCHEMA = {
     "type": "OBJECT",
@@ -553,6 +565,10 @@ CALL_NOTE_SCHEMA = {
         "follow_up": {"type": "BOOLEAN"},
         "follow_up_action": {"type": "STRING"},
         "key_points": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "said_at": {
+            "type": "OBJECT",
+            "properties": {k: _SAID_LIST for k in ("name", "number", "wants", "time")},
+        },
     },
     "required": ["summary", "category", "sentiment", "follow_up", "key_points"],
 }
@@ -563,7 +579,9 @@ _LANG_NAMES = {"ka": "Georgian", "en": "English", "ru": "Russian"}
 def summarize_call(model_id: str, turns: list[dict], caller_number: str | None = None, started_at: str | None = None, lang: str = "ka") -> dict:
     """turns: [{role: 'client'|'ai', text}] in order. Returns the call note (CALL_NOTE_SCHEMA)."""
     system = CALL_NOTE_SYSTEM.format(lang_name=_LANG_NAMES.get(lang, "Georgian"))
-    lines = "\n".join(f"{'AI' if t.get('role') == 'ai' else 'Client'}: {t.get('text', '').strip()}" for t in turns if t.get("text"))
+    lines = "\n".join(
+        f"[{i}] {'AI' if t.get('role') == 'ai' else 'Client'}: {t.get('text', '').strip()}" for i, t in enumerate(turns) if t.get("text")
+    )
     meta = []
     if caller_number:
         meta.append(f"Caller ID shown by the phone network: {caller_number}")
@@ -573,4 +591,5 @@ def summarize_call(model_id: str, turns: list[dict], caller_number: str | None =
     note = generate_json(model_id, system, prompt, CALL_NOTE_SCHEMA, temperature=0.1)
     note.setdefault("key_points", [])
     note["follow_up"] = bool(note.get("follow_up"))
+    note["moments"] = said_moments(turns, note.pop("said_at", None))  # seconds in the recording, per field
     return note

@@ -23,3 +23,19 @@ export function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
+
+/** A Georgian phone number in groups: "599313710" -> "599 31 37 10", "995599313710" -> "+995 599 31 37 10". */
+export function formatPhone(raw: string | null | undefined): string {
+  let d = (raw ?? "").replace(/\D/g, "");
+  if (!d) return "";
+  let prefix = "";
+  if (d.startsWith("995") && d.length > 9) {
+    prefix = "+995 ";
+    d = d.slice(3);
+  }
+  // 5XX XX XX XX (mobile), 032 2XX XX XX (landline): 3 digits (twice for a landline), then pairs
+  const head = d.startsWith("0") && d.length === 10 ? [d.slice(0, 3), d.slice(3, 6)] : [d.slice(0, 3)];
+  const parts = head.filter(Boolean);
+  for (let i = parts.join("").length; i < d.length; i += 2) parts.push(d.slice(i, i + 2));
+  return prefix + parts.join(" ");
+}

@@ -261,6 +261,8 @@
   "calls.retry": "Try again",
   "calls.followUp": "Call back",
   "calls.client": "Name",
+  "calls.jump": "Rewind",
+  "calls.jumpHint": "Move the recording to the moment the caller said this",
   "calls.callback": "Callback number",
   "calls.wants": "Wants",
   "calls.when": "When",

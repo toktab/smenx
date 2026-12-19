@@ -3,13 +3,13 @@ import { AlertTriangle, Check, Loader2, Phone, PhoneCall, RefreshCw, Trash2 } fr
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useCall, useCalls, useDeleteCall, useMarkCall, useResummarize, type Call } from "../api/callHooks";
-import { activeTurn, CallPlayerBar, useCallPlayer } from "../components/calls/CallPlayer";
+import { activeTurn, CallPlayerBar, useCallPlayer, type CallPlayerState } from "../components/calls/CallPlayer";
 import { FixedText } from "../components/calls/FixedText";
 import { NumberMoments } from "../components/calls/NumberMoments";
 import { Modal } from "../components/ui/Popover";
 import { toast } from "../components/ui/Toasts";
 import { useT, type TKey } from "../i18n";
-import { formatDate, formatTime } from "../lib/format";
+import { formatDate, formatPhone, formatTime } from "../lib/format";
 import { useSettings } from "../stores/settingsStore";
 
 const MOODS = ["positive", "neutral", "negative", "angry"];
@@ -81,14 +81,65 @@ function CallRow({ c, active, onOpen }: { c: Call; active: boolean; onOpen: () =
   );
 }
 
-function Field({ label, value }: { label: string; value?: string }) {
+const JUMP_BEFORE_S = 0.3; // start a moment early so the first sound isn't cut
+
+function Field({
+  label,
+  value,
+  extra,
+  moments,
+  player,
+  tabular,
+}: {
+  label: string;
+  value?: string;
+  extra?: string;
+  moments?: number[];
+  player?: CallPlayerState;
+  tabular?: boolean;
+}) {
+  const t = useT();
   if (!value) return null;
+  const jumps = player?.hasAudio ? moments ?? [] : [];
   return (
     <div className="rounded-[10px] bg-surface-2 px-3 py-2">
       <div className="text-xs text-muted">{label}</div>
-      <div className="mt-0.5">{value}</div>
+      <div className={clsx("mt-0.5", tabular && "tabular")}>
+        {value}
+        {extra && <span className="ml-1.5 text-xs text-muted">({extra})</span>}
+      </div>
+      {jumps.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
+          {jumps.map((at, i) => (
+            <button
+              key={i}
+              type="button"
+              className="text-xs text-[#3b9bff] hover:underline"
+              title={`${t("calls.jumpHint")} · ${formatTime(at * 1000)}`}
+              onClick={() => player!.seek(Math.max(0, at - JUMP_BEFORE_S), true)}
+            >
+              {t("calls.jump")} ({i + 1})
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
+}
+
+/** The callback number in 5XX XX XX XX form: a number a person checked, else the note's, else the caller ID. */
+function callbackNumber(c: Call): { value?: string; extra?: string } {
+  const verified = c.numbers?.find((x) => x.verified)?.verified;
+  if (verified) return { value: formatPhone(verified) || verified };
+  if (c.callback_digits) return { value: formatPhone(c.callback_digits), extra: c.callback_extra || undefined };
+  if (c.note?.callback_number) return { value: c.note.callback_number };
+  return { value: c.caller_number ? formatPhone(c.caller_number) : undefined };
+}
+
+/** Every time the caller said their number: the phone agent's exact moments, else the note AI's. */
+function numberMoments(c: Call): number[] {
+  const marked = (c.numbers ?? []).filter((x) => x.kind === "phone").map((x) => x.start);
+  return marked.length ? marked.sort((a, b) => a - b) : c.note?.moments?.number ?? [];
 }
 
 function CallDetail({ id, onDeleted }: { id: number; onDeleted: () => void }) {
@@ -194,10 +245,10 @@ function CallDetailBody({
           </div>
           <p className="text-[17px] leading-relaxed">{n.summary}</p>
           <div className="grid gap-2 sm:grid-cols-2">
-            <Field label={t("calls.client")} value={n.client_name} />
-            <Field label={t("calls.callback")} value={c.numbers?.find((x) => x.verified)?.verified || n.callback_number || c.caller_number || undefined} />
-            <Field label={t("calls.wants")} value={n.wants} />
-            <Field label={t("calls.when")} value={n.wanted_time} />
+            <Field label={t("calls.client")} value={n.client_name} moments={n.moments?.name} player={player} />
+            <Field label={t("calls.callback")} {...callbackNumber(c)} moments={numberMoments(c)} player={player} tabular />
+            <Field label={t("calls.wants")} value={n.wants} moments={n.moments?.wants} player={player} />
+            <Field label={t("calls.when")} value={n.wanted_time} moments={n.moments?.time} player={player} />
           </div>
           {n.follow_up_action && <Field label={t("calls.action")} value={n.follow_up_action} />}
           {n.key_points?.length > 0 && (
