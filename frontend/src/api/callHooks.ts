@@ -26,6 +26,8 @@ export interface CallTurn {
   interrupted?: boolean; // the AI was cut off
   partial?: boolean; // still being said when the call was last saved
   heard?: string; // what speech recognition heard, when the AI fixed misheard words in `text`
+  ignored?: boolean; // heard on the line but not said to the AI (TV, background talk): no reply, not in the note
+  ignore_reason?: string;
 }
 
 /** A moment in the recording where the caller said a phone number (marked by the phone agent). */

@@ -40,6 +40,8 @@ class Turn(BaseModel):
     interrupted: bool = False  # the AI was cut off by the client
     partial: bool = False  # still being said when this was saved
     heard: str | None = Field(default=None, max_length=5000)  # speech recognition's words, when misheard words were fixed in text
+    ignored: bool = False  # heard on the line but not said to the AI (TV, background talk): no reply, not in the note
+    ignore_reason: str | None = Field(default=None, max_length=200)
 
 
 class NumberMoment(BaseModel):
@@ -150,6 +152,7 @@ async def _summarize(cid: int, model: str | None = None) -> None:
     if data is None:
         return
     turns, caller, started, lang = data
+    turns = [t for t in turns if not t.get("ignored")]  # noise the agent did not answer stays out of the note
     note, err, used = None, None, None
     if not any(t.get("role") == "client" and t.get("text") for t in turns):
         note, used = {"summary": "", "category": "other", "sentiment": "neutral", "follow_up": False, "key_points": [], "empty": True}, None

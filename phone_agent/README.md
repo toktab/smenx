@@ -148,3 +148,29 @@ Speech recognition sometimes mishears a word (you say კბილი, it hears 
 The answering AI is also told that the caller's words may be misheard and to go by the context.
 Turn the fixer off with `WORD_FIXER=0`, the business words with `STT_KEYTERMS_AUTO=0`.
 Check it with: `venv\Scripts\python.exe tests\test_word_fixer.py`
+
+## Noise (things not said to the AI)
+
+The phone also hears a TV, people in the room, the caller talking to someone else, and speech recognition
+sometimes writes a phrase nobody said. A second small fast AI (`relevance_checker.py`, Groq `gpt-oss-20b`,
+Gemini Flash as backup) checks each finished piece of the caller's speech against the last lines of the call:
+was this said to the AI? It starts while the caller is still talking, so the verdict is usually ready when they stop.
+
+- **Noise** gets no AI reply and stays out of the call note. It is kept in the saved text, shown on the
+  Calls page with a dashed outline and "not said to the AI, ignored" (hover for the reason), so staff can check it.
+- **Always counts, no AI request:** numbers, anything while a phone number is being dictated or read back,
+  yes/no answers, a single word, and plain phone words (ალო, გისმენთ, ...). Number capture, the word fixer and
+  number moments work exactly as before.
+- **Never slows or breaks the call:** the answering AI waits at most `CHECK_WAIT_S` (side by side with the word
+  fixer). Slow, rate limited, down or unsure (below `CHECK_MIN_CONFIDENCE`) means the line counts.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `RELEVANCE_CHECK` | `1` | `0` turns the noise check off |
+| `CHECKER_PROVIDER` | `groq` | which checks first: `groq` or `gemini` (the other is the backup) |
+| `CHECKER_MODEL` | `openai/gpt-oss-20b` | Groq model for the check |
+| `CHECKER_GEMINI_MODEL` | `GEMINI_MODEL` | Gemini model for the check |
+| `CHECK_WAIT_S` | `0.6` | longest wait for the verdict before the line counts anyway |
+| `CHECK_MIN_CONFIDENCE` | `0.75` | a line is dropped only when the checker is at least this sure |
+
+Check it with: `venv\Scripts\python.exe tests\test_relevance_checker.py` and `tests\test_noise_turn.py`

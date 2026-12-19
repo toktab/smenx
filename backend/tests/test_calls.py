@@ -137,6 +137,30 @@ def test_fixed_words_keep_what_was_heard(monkeypatch):
     assert "heard" not in c["transcript"][0]
 
 
+
+def test_ignored_noise_is_kept_but_left_out_of_the_note(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ai_llm, "list_models", lambda: [{"id": "gemini-x-flash", "provider": "gemini"}])
+
+    def fake_summarize(model, turns, caller, started, lang):
+        seen["turns"] = turns
+        return {"summary": "ჩაწერა", "category": "appointment", "sentiment": "neutral", "follow_up": True, "key_points": []}
+
+    monkeypatch.setattr(ai_llm, "summarize_call", fake_summarize)
+    noise = {"role": "client", "text": "ტელევიზორი ჩართე", "ignored": True, "ignore_reason": "side talk", "start": 4.0}
+    cid = client.post("/api/calls", json={**CALL, "transcript": [*CALL["transcript"], noise]}).json()["id"]
+    c = client.get(f"/api/calls/{cid}").json()["call"]
+    assert c["transcript"][2] == {**noise}
+    assert "ignored" not in c["transcript"][1]
+    assert [t["text"] for t in seen["turns"]] == [t["text"] for t in CALL["transcript"]]
+
+
+def test_call_with_only_noise_needs_no_ai(monkeypatch):
+    monkeypatch.setattr(ai_llm, "list_models", lambda: (_ for _ in ()).throw(AssertionError("AI must not be called")))
+    turns = [CALL["transcript"][0], {"role": "client", "text": "ტელევიზორი ჩართე", "ignored": True}]
+    cid = client.post("/api/calls", json={**CALL, "transcript": turns}).json()["id"]
+    assert client.get(f"/api/calls/{cid}").json()["call"]["note"]["empty"] is True
+
 MOMENT = {"key": "m12", "kind": "phone", "start": 11.0, "end": 14.0, "heard": "599 37 10 1", "heard_text": "ხუთი ცხრა ცხრა ოცდაჩვიდმეტი ათი ერთი",
           "digits": 8, "expected": 9, "status": "incomplete", "confidence": 0.41, "low_confidence": True, "timing": "words"}
 

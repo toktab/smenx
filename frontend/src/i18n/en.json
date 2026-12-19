@@ -248,6 +248,7 @@
   "calls.clickToJump": "Click a line to listen from there.",
   "calls.heardAs": "Heard",
   "calls.wordsFixed": "misheard words fixed",
+  "calls.ignored": "not said to the AI, ignored",
   "calls.title": "Phone calls",
   "calls.subtitle": "Calls the AI answered, with a short note for each one.",
   "calls.empty": "No calls yet. Start the phone agent (phone_agent folder) and call it.",

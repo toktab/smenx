@@ -34,6 +34,7 @@ from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
 from georgian_numbers import speak_numbers_georgian
 from number_capture import NumberCapture
 from number_moments import NumberMoments
+from relevance_checker import RelevanceChecker, Verdict
 from word_fixer import WordFixer, clean_terms
 
 HERE = Path(__file__).resolve().parent
@@ -227,6 +228,15 @@ RECORD_CALLS = env("RECORD_CALLS", "1") not in ("0", "false", "no")  # record bo
 WORD_FIXER = env("WORD_FIXER", "1") not in ("0", "false", "no")
 FIXER_MODEL = env("FIXER_MODEL", "openai/gpt-oss-20b")  # on Groq: its own free quota, separate from the answering AI
 FIX_WAIT_S = float(env("FIX_WAIT_S", "0.25"))  # the answering AI waits at most this long for a fix
+# Noise: a second small fast AI decides if each finished piece of the caller's speech was really said to the AI
+# (not a TV, background talk or a misheard phrase). Noise gets no reply and stays out of the call note, but is
+# kept in the saved text marked "ignored". Numbers and yes/no always count. See relevance_checker.py.
+RELEVANCE_CHECK = env("RELEVANCE_CHECK", "1") not in ("0", "false", "no")
+CHECKER_PROVIDER = env("CHECKER_PROVIDER", "groq").lower()  # groq | gemini (the other one is the backup)
+CHECKER_MODEL = env("CHECKER_MODEL", "openai/gpt-oss-20b")  # on Groq
+CHECKER_GEMINI_MODEL = env("CHECKER_GEMINI_MODEL", GEMINI_MODEL)
+CHECK_WAIT_S = float(env("CHECK_WAIT_S", "0.6"))  # the answering AI waits at most this long for the verdict
+CHECK_MIN_CONFIDENCE = float(env("CHECK_MIN_CONFIDENCE", "0.75"))  # drop a line only when this sure
 STT_KEYTERMS_AUTO = env("STT_KEYTERMS_AUTO", "1") not in ("0", "false", "no")
 STT_KEYTERMS = [t.strip() for t in env("STT_KEYTERMS").split(",") if t.strip()]  # your own extra words
 
@@ -398,6 +408,8 @@ class CallLog:
         self.dirty = True
         self.closed = False
         self.fixer: WordFixer | None = None
+        self.checker: RelevanceChecker | None = None
+        self.ignored: list[dict] = []  # caller's lines the checker found were not said to the AI
         self.final_turns: list[dict] | None = None
         self.user_raw: dict[str, str] = {}  # caller's turn id -> what speech recognition heard
         self.numbers = NumberMoments()  # where in the recording the caller said a phone number
@@ -439,6 +451,7 @@ class CallLog:
             if getattr(item, "interrupted", False):
                 turn["interrupted"] = True
             turns.append(turn)
+        turns += [dict(t) for t in self.ignored]
         # still being said: saved too, so a closed window keeps it
         client_now = " ".join([*self.client_final, self.client_now]).strip()
         if client_now:
@@ -498,8 +511,10 @@ class CallLog:
         @session.on("conversation_item_added")
         def _item(ev) -> None:
             role = getattr(ev.item, "role", None)
-            if self.fixer and role in ("user", "assistant"):
-                self.fixer.context("ai" if role == "assistant" else "client", ev.item.text_content or "")
+            if role in ("user", "assistant"):
+                for helper in (self.fixer, self.checker):
+                    if helper:
+                        helper.context("ai" if role == "assistant" else "client", ev.item.text_content or "")
             if role == "assistant":
                 self.ai_now, self.ai_now_at = "", None
                 self.numbers.ai_said(ev.item.text_content or "")
@@ -515,6 +530,8 @@ class CallLog:
                 self.client_final.append(ev.transcript)
                 if self.fixer:
                     self.fixer.heard(ev.transcript)  # fixed in the background while they keep talking
+                if self.checker:
+                    self.checker.heard(" ".join(self.client_final))  # checked in the background too
                 self.client_now = ""
             else:
                 self.client_now = ev.transcript
@@ -529,6 +546,20 @@ class CallLog:
     def fixed(self) -> None:
         self.dirty = True
 
+    def ignore(self, text: str, reason: str) -> None:
+        """The caller's turn was noise: no reply, but it stays in the saved text, marked."""
+        turn = {"role": "client", "text": text, "ignored": True}
+        if reason:
+            turn["ignore_reason"] = reason[:200]
+        start, end = self.rel(self.client_now_at), self.rel(time.time())
+        if start is not None:
+            turn["start"] = start
+            if end is not None and end >= start:
+                turn["end"] = end
+        self.ignored.append(turn)
+        self.client_final, self.client_now, self.client_now_at = [], "", None
+        self.dirty = True
+
     async def finish(self) -> None:
         self.closed = True
         if self.fixer:
@@ -540,6 +571,8 @@ class CallLog:
             except Exception:  # noqa: BLE001
                 log.debug("final word cleanup failed", exc_info=True)
             await self.fixer.aclose()
+        if self.checker:
+            await self.checker.aclose()
         await self.sync(final=True)
         _active_calls.discard(self.key)
         await self._http.aclose()
@@ -594,16 +627,31 @@ class PhoneAgent(Agent):
         """The caller finished: give the answering AI the fixed words if they are ready in time,
         and a dictated phone number as clean digits (or wait if the number is not finished yet)."""
         self._say_next = None  # a read-back that was never said (the caller talked over it) is dropped
-        fixer = self.call_log.fixer
+        fixer, checker = self.call_log.fixer, self.call_log.checker
         raw = (new_message.text_content or "").strip()
         if not raw:
             return
-        fixed = raw
-        if fixer is not None:
+
+        async def fix() -> str:
             try:
-                fixed = await fixer.fix_turn(raw)
+                return await fixer.fix_turn(raw) if fixer is not None else raw
             except Exception:  # noqa: BLE001
-                fixed = raw
+                return raw
+
+        async def check() -> Verdict:
+            # in the middle of a number (or its read-back) every word counts
+            number_talk = bool(self._wait is not None or self.numbers.pending or self.numbers.partial
+                               or self.numbers.held or self.numbers.number_talk)
+            try:
+                return await checker.verdict(raw, number_talk=number_talk) if checker is not None else Verdict(True)
+            except Exception:  # noqa: BLE001
+                return Verdict(True, "checker failed", by="error")
+
+        fixed, verdict = await asyncio.gather(fix(), check())  # side by side: the slower one sets the wait
+        if not verdict.relevant:
+            log.info("Not said to the AI (%s, %.2f), no reply: %r", verdict.reason, verdict.confidence or 0, raw)
+            self.call_log.ignore(raw, verdict.reason)
+            raise StopResponse()
         if self._wait is not None:
             self._wait.cancel()
             self._wait = None
@@ -780,6 +828,13 @@ async def entrypoint(ctx: JobContext) -> None:
     keyterms = clean_terms(keyterms)
     if fixer:
         fixer.keyterms = keyterms
+    if RELEVANCE_CHECK:
+        groq_p = ("https://api.groq.com/openai/v1", GROQ_KEY, CHECKER_MODEL)
+        gemini_p = ("https://generativelanguage.googleapis.com/v1beta/openai", GEMINI_KEY, CHECKER_GEMINI_MODEL)
+        providers = [p for p in ([gemini_p, groq_p] if CHECKER_PROVIDER == "gemini" else [groq_p, gemini_p]) if p[1]]
+        if providers:
+            call_log.checker = RelevanceChecker(providers, wait_s=CHECK_WAIT_S, min_confidence=CHECK_MIN_CONFIDENCE)
+            log.info("Noise check with: %s", " -> ".join(p[2] for p in providers))
 
     session = AgentSession(
         vad=ctx.proc.userdata["vad"],

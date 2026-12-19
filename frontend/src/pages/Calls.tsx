@@ -243,7 +243,7 @@ function CallDetailBody({
                     onKeyDown={canJump ? (e) => e.key === "Enter" && player.seek(turn.start!, true) : undefined}
                     className={clsx(
                       "max-w-[85%] rounded-[14px] px-3.5 py-2 transition-all",
-                      turn.role === "ai" ? "bg-surface-2" : "bg-accent-soft",
+                      turn.ignored ? "border border-dashed border-[var(--line)] opacity-60" : turn.role === "ai" ? "bg-surface-2" : "bg-accent-soft",
                       canJump && "cursor-pointer hover:ring-1 hover:ring-[var(--line)]",
                       i === current && "ring-2 ring-[var(--accent)]",
                       muted && "opacity-50",
@@ -255,6 +255,7 @@ function CallDetailBody({
                       {turn.interrupted && <span>· {t("calls.interrupted")}</span>}
                       {turn.partial && <span>· {t("calls.partial")}</span>}
                       {turn.heard && turn.heard !== turn.text && <span title={turn.heard}>· {t("calls.wordsFixed")}</span>}
+                      {turn.ignored && <span title={turn.ignore_reason}>· {t("calls.ignored")}</span>}
                     </div>
                     <FixedText className={clsx(turn.partial && "italic")} text={turn.text} heard={turn.heard} />
                   </div>
