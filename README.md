@@ -64,8 +64,16 @@ cd frontend; npm run dev
 | Next uncertain word | N |
 | Search in transcript | Ctrl+F |
 
-The top bar switches Georgian/English UI and dark/light theme; the gear shows the total
-ElevenLabs cost estimate and system status.
+The site has three pages, linked from the top bar:
+
+| Page | What's there |
+| --- | --- |
+| **Recordings** (`/`) | Upload a file or record, then the list of everything (search, filter). Click one to open its transcript (`/r/:id`). |
+| **Calls** (`/calls`) | Phone calls the AI answered |
+| **Settings** (`/settings`) | Language, theme, AI models, phone answerer, usage, status, backup, shortcuts |
+
+In the code, `frontend/src/App.tsx` lists every page, and components sit in folders named after the page
+that uses them (`components/recordings`, `transcript`, `calls`, `settings`, `ui`).
 
 ## Configuration (`backend/.env`)
 
