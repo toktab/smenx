@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Languages, Library, Moon, Settings, Sun } from "lucide-react";
+import { Languages, Library, Moon, Phone, Settings, Sun } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "../api/client";
 import { useHealth, useServerSettings } from "../api/hooks";
+import { useCalls } from "../api/callHooks";
 import { useT } from "../i18n";
 import { SERVER_KEYS, useSettings } from "../stores/settingsStore";
 import { Popover } from "./Popover";
@@ -135,6 +136,22 @@ function HealthBanner() {
   return <div className="bg-warning/15 px-4 py-2 text-center text-sm text-warning">{msgs.join(" · ")}</div>;
 }
 
+function CallsLink() {
+  const t = useT();
+  const unread = useCalls().data?.unread ?? 0;
+  return (
+    <NavLink to="/calls" className={({ isActive }) => `btn btn-ghost relative ${isActive ? "text-accent" : ""}`}>
+      <Phone size={17} />
+      <span className="hidden sm:inline">{t("nav.calls")}</span>
+      {unread > 0 && (
+        <span className="tabular absolute -right-0.5 -top-0.5 min-w-[18px] rounded-full bg-accent px-1 text-center text-[11px] font-semibold leading-[18px] text-white">
+          {unread}
+        </span>
+      )}
+    </NavLink>
+  );
+}
+
 export function AppShell() {
   const t = useT();
   const { theme, language, set } = useSettings();
@@ -152,6 +169,7 @@ export function AppShell() {
             <Library size={17} />
             <span className="hidden sm:inline">{t("nav.library")}</span>
           </NavLink>
+          <CallsLink />
           <button
             className="btn btn-ghost"
             onClick={() => set({ language: language === "ka" ? "en" : "ka" })}
