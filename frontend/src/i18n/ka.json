@@ -1,15 +1,15 @@
 {
   "app.name": "SmenX",
   "nav.home": "მთავარი",
-  "nav.library": "ბიბლიოთეკა",
+  "nav.library": "ჩანაწერები",
   "nav.record": "ჩაწერა",
   "nav.theme": "თემის შეცვლა",
   "nav.help": "კლავიატურის მალსახმობები",
   "nav.settings": "პარამეტრები",
   "nav.language": "ენა",
 
-  "home.title": "ქართული მეტყველება ტექსტად",
-  "home.subtitle": "ატვირთეთ აუდიო ან ჩაწერეთ ხმა. მიჰყევით სიტყვა-სიტყვით და შეასწორეთ ხელით.",
+  "home.title": "ახალი ჩანაწერი",
+  "home.subtitle": "ატვირთეთ აუდიო ან ვიდეო ფაილი, ან ჩაწერეთ ხმა. მიჰყევით სიტყვა-სიტყვით და შეასწორეთ ხელით.",
   "home.upload": "აუდიოს ატვირთვა",
   "home.uploadHint": "mp3, wav, m4a, ogg, webm, flac, mp4…",
   "home.uploadDrop": "ჩააგდეთ ფაილი აქ",
@@ -97,7 +97,7 @@
   "player.fwd5": "5 წამით წინ",
   "player.speed": "სიჩქარე",
 
-  "lib.title": "ბიბლიოთეკა",
+  "lib.title": "ყველა ჩანაწერი",
   "lib.search": "ძებნა სათაურებსა და ტექსტებში…",
   "lib.empty": "ჩანაწერები ჯერ არ არის.",
   "lib.noResults": "ვერაფერი მოიძებნა.",
@@ -114,6 +114,9 @@
   "status.ready": "მზადაა",
   "status.failed": "ვერ მოხერხდა",
 
+  "settings.general": "ზოგადი",
+  "settings.models": "AI მოდელები",
+  "settings.edit": "რედაქტირება",
   "settings.title": "პარამეტრები",
   "settings.theme": "თემა",
   "settings.dark": "მუქი",

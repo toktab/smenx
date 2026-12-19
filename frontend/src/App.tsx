@@ -1,23 +1,35 @@
-import { Route, Routes } from "react-router-dom";
-import { AppShell } from "./components/AppShell";
-import Home from "./pages/Home";
-import Library from "./pages/Library";
-import Record from "./pages/Record";
-import Transcript from "./pages/Transcript";
-import Answer from "./pages/Answer";
-import Calls from "./pages/Calls";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { Layout } from "./Layout";
+import AnswerPage from "./pages/AnswerPage";
+import CallsPage from "./pages/CallsPage";
+import RecordingsPage from "./pages/RecordingsPage";
+import SettingsPage from "./pages/SettingsPage";
+import TranscriptPage from "./pages/TranscriptPage";
 
+/**
+ * The whole site:
+ *
+ *   /                 Recordings: upload or record something new, and the list of everything
+ *   /r/:id            One recording: player + transcript editor (+ translation / check / AI answerer panels)
+ *   /r/:id/answer     The AI answerer of one recording in its own tab
+ *   /calls            Phone calls the AI answered
+ *   /settings         Every setting and status in one place
+ *
+ * Code lives next to the page that uses it: src/components/<recordings|transcript|calls|settings|ui>.
+ */
 export default function App() {
   return (
     <Routes>
-      <Route element={<AppShell />}>
-        <Route index element={<Home />} />
-        <Route path="record" element={<Record />} />
-        <Route path="library" element={<Library />} />
-        <Route path="calls" element={<Calls />} />
-        <Route path="r/:id" element={<Transcript />} />
-        <Route path="r/:id/answer" element={<Answer />} />
-        <Route path="*" element={<Home />} />
+      <Route element={<Layout />}>
+        <Route index element={<RecordingsPage />} />
+        <Route path="r/:id" element={<TranscriptPage />} />
+        <Route path="r/:id/answer" element={<AnswerPage />} />
+        <Route path="calls" element={<CallsPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        {/* old addresses */}
+        <Route path="library" element={<Navigate to="/" replace />} />
+        <Route path="record" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
   );

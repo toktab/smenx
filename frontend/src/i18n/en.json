@@ -1,15 +1,15 @@
 {
   "app.name": "SmenX",
   "nav.home": "Home",
-  "nav.library": "Library",
+  "nav.library": "Recordings",
   "nav.record": "Record",
   "nav.theme": "Switch theme",
   "nav.help": "Keyboard shortcuts",
   "nav.settings": "Settings",
   "nav.language": "Language",
 
-  "home.title": "Georgian speech to text",
-  "home.subtitle": "Upload audio or record your voice. Follow along word by word, and fix anything by hand.",
+  "home.title": "New recording",
+  "home.subtitle": "Upload an audio or video file, or record your voice. You can follow along word by word and fix anything by hand.",
   "home.upload": "Upload audio",
   "home.uploadHint": "mp3, wav, m4a, ogg, webm, flac, mp4…",
   "home.uploadDrop": "Drop the file here",
@@ -97,7 +97,7 @@
   "player.fwd5": "Forward 5 seconds",
   "player.speed": "Playback speed",
 
-  "lib.title": "Library",
+  "lib.title": "All recordings",
   "lib.search": "Search titles and transcripts…",
   "lib.empty": "No recordings yet.",
   "lib.noResults": "Nothing matches your search.",
@@ -114,6 +114,9 @@
   "status.ready": "Ready",
   "status.failed": "Failed",
 
+  "settings.general": "General",
+  "settings.models": "AI models",
+  "settings.edit": "Edit",
   "settings.title": "Settings",
   "settings.theme": "Theme",
   "settings.dark": "Dark",
