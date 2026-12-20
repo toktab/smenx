@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     phone_agent_token: str = ""
     # after a call, re-transcribe its recording with Scribe for the saved text and the call note (0 = off)
     call_rescribe: bool = True
+    # LiveKit for the website's Test call (empty = read from phone_agent/.env)
+    livekit_url: str = ""
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
 
     @property
     def storage_path(self) -> Path:

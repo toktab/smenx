@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "./Layout";
 import AnswerPage from "./pages/AnswerPage";
@@ -5,6 +6,9 @@ import CallsPage from "./pages/CallsPage";
 import RecordingsPage from "./pages/RecordingsPage";
 import SettingsPage from "./pages/SettingsPage";
 import TranscriptPage from "./pages/TranscriptPage";
+
+// loaded only when opened: it brings the LiveKit client with it
+const TestCallPage = lazy(() => import("./pages/TestCallPage"));
 
 /**
  * The whole site:
@@ -14,12 +18,14 @@ import TranscriptPage from "./pages/TranscriptPage";
  *   /r/:id/answer     The AI answerer of one recording in its own tab
  *   /calls            Phone calls the AI answered
  *   /settings         Every setting and status in one place
+ *   /test             Test call: talk to the phone agent from this browser (own page, no top bar; works on a phone)
  *
  * Code lives next to the page that uses it: src/components/<recordings|transcript|calls|settings|ui>.
  */
 export default function App() {
   return (
     <Routes>
+      <Route path="test" element={<Suspense fallback={null}><TestCallPage /></Suspense>} />
       <Route element={<Layout />}>
         <Route index element={<RecordingsPage />} />
         <Route path="r/:id" element={<TranscriptPage />} />

@@ -116,6 +116,9 @@ and sends each finished call here; Gemini writes a call note that shows on the *
 Setup and the three test stages: [phone_agent/README.md](phone_agent/README.md).
 After updating, run `.\setup.ps1` once more (it adds the `call_notes` table).
 
+**Test** (top right) opens a test call in a new tab: press Start and talk to the phone agent from the browser,
+also from a phone held to the ear. See "Stage A2" in [phone_agent/README.md](phone_agent/README.md).
+
 ## Privacy
 
 Audio and transcripts stay on this computer, except that audio is sent to ElevenLabs (HTTPS) to be

@@ -37,6 +37,33 @@ Full plan, costs and forwarding codes: https://claude.ai/artifact/3UjrFd5QBAU6LE
    End the talk with **Ctrl+C** (closing the window also works: SmenX finishes the call after 90 seconds).
 3. Open SmenX, **Calls** (phone icon at the top): the talk shows as "Console test", the note appears a few seconds later.
 
+## Stage A2: test from the website (also on your phone)
+
+The same conversation as `start-console.bat`, but from the browser microphone, so you can hold your phone to
+your ear like a real call. Same AI, same checks, and the call is saved in **Calls** as "Web test" with its
+recording, number moments and call note, exactly like a console test.
+
+1. Needs the LiveKit keys in `.env` (see Setup). Double-click **`start-agent.bat`** (not `start-console.bat`)
+   and keep it open: it waits for calls and picks up the test.
+2. On this PC: SmenX, **Test** at the top right. A new page opens: press **Start**.
+3. On your phone: start SmenX with **`Start SmenX for phone.bat`** (in the SmenX folder). It runs the website on
+   https (phone browsers allow the microphone only over https) and prints the address to open on the phone,
+   for example `https://192.168.100.5:5173/test`. The phone and the PC must be on the same Wi-Fi. The phone
+   warns that the certificate is not trusted (it is made on your PC): choose Advanced, then Continue.
+   If Windows asks whether Node.js may use the network, allow it on private networks.
+
+**Console** shows the listening bars, what speech recognition heard as you talk, the AI's lines, and a mark on
+each of your lines when you finish it:
+
+- **related**: said to the AI, it answers. If the word fixer changed a word, "heard:" shows what was heard.
+- **misheard / not for AI**: the noise check decided it was not said to the AI (TV, side talk, a phrase
+  nobody said), with the reason. No answer; it is kept in the saved text marked "ignored".
+- **number, waiting**: half a phone number; the agent waits for the rest.
+
+**Simple** shows only a circle that moves with your voice (blue while the AI speaks). End with the red button,
+or let the AI end the call. The agent sends these lines only to a web test (`live_feed.py`); console tests and
+real phone calls are unchanged.
+
 ## Stage B: call the free US number
 
 1. LiveKit dashboard, **Telephony, Phone numbers**: take the free US number.

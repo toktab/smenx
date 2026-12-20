@@ -14,7 +14,7 @@ from . import errors
 from .config import get_settings
 from .db import get_db
 from .models import AppSetting, Recording, Transcript
-from .routers import ai as ai_router, answerer, backup as backup_router, calls, recordings, transcripts
+from .routers import ai as ai_router, answerer, backup as backup_router, calls, recordings, test_call, transcripts
 from .services.audio import find_ffprobe
 
 logging.basicConfig(level=logging.INFO)
@@ -85,6 +85,7 @@ api.include_router(ai_router.router)
 api.include_router(answerer.router)
 api.include_router(backup_router.router)
 api.include_router(calls.router)
+api.include_router(test_call.router)
 
 
 @api.get("/health")

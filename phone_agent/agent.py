@@ -7,7 +7,8 @@ Calls arrive through LiveKit Cloud (free US test number, later a +995 number ove
 
 Run:
   python agent.py console   talk to it with your PC microphone (no phone, no LiveKit room)
-  python agent.py dev       wait for real phone calls from LiveKit (stage B and C of the test plan)
+  python agent.py dev       wait for real phone calls from LiveKit (stage B and C of the test plan),
+                            and for tests from the SmenX website's Test page (browser microphone, e.g. a phone)
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ import livekit.agents.voice.recorder_io.recorder_io as _recorder_mod
 from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
 
 from georgian_numbers import speak_numbers_georgian
+from live_feed import LiveFeed, is_web_test
 from number_capture import ASK_AGAIN, ASK_WHOLE, WHERE_WRONG, NumberCapture
 from number_moments import NumberMoments
 from ready_audio import ReadyAudio, play
@@ -427,6 +429,7 @@ class CallLog:
         self.numbers = NumberMoments()  # where in the recording the caller said a phone number
         self.timing = TimingLog(self.key, LOG_DIR / "timings.csv")  # how long each reply took
         self.ready_audio_said = False  # the AI line now being added was played from ready audio
+        self.feed = LiveFeed()  # live lines for the website's Test page (sends nothing unless it is a web test)
         self._lock = asyncio.Lock()
         self._sent_ok = True
         self._last_audio = 0.0
@@ -496,7 +499,10 @@ class CallLog:
             now = time.monotonic()
             with_audio = final or now - self._last_audio >= AUDIO_EVERY_S
             try:
+                had_id = data.get("smenx_id")
                 await upload_call(self._http, data, final=final, with_audio=with_audio)
+                if data.get("smenx_id") != had_id:
+                    self.feed.call(data["smenx_id"])  # the Test page links to the call in SmenX
                 if with_audio:
                     self._last_audio = now
                 _write_json(self.journal, data)  # keeps smenx_id
@@ -535,6 +541,7 @@ class CallLog:
             if role == "assistant":
                 self.ai_now, self.ai_now_at = "", None
                 self.numbers.ai_said(ev.item.text_content or "")
+                self.feed.ai(ev.item.text_content or "")
             elif role == "user":
                 self.client_final, self.client_now, self.client_now_at = [], "", None
             try:
@@ -561,7 +568,16 @@ class CallLog:
                 self.client_now = ""
             else:
                 self.client_now = ev.transcript
+            self.feed.heard(ev.transcript, ev.is_final)
             self.dirty = True
+
+        @session.on("agent_state_changed")
+        def _agent_state(ev) -> None:
+            self.feed.state("ai", ev.new_state)
+
+        @session.on("user_state_changed")
+        def _user_state(ev) -> None:
+            self.feed.state("client", ev.new_state)
 
     def ai_said(self, piece: str) -> None:
         if self.ai_now_at is None:
@@ -682,6 +698,7 @@ class PhoneAgent(Agent):
         if not verdict.relevant:
             log.info("Not said to the AI (%s, %.2f), no reply: %r", verdict.reason, verdict.confidence or 0, raw)
             self.call_log.ignore(raw, verdict.reason)
+            self.call_log.feed.turn(raw, "ignored", reason=verdict.reason, by=verdict.by, confidence=verdict.confidence)
             raise StopResponse()
         if self._wait is not None:
             self._wait.cancel()
@@ -689,11 +706,14 @@ class PhoneAgent(Agent):
         turn = self.numbers.turn(fixed)
         if turn.hold:  # half a number: say nothing, listen a little longer for the rest
             log.info("Number not finished yet, waiting for the rest: %r", turn.said)
+            self.call_log.feed.turn(raw, "number", text=turn.said)
             self._slow_endpointing(True)
             self._wait = asyncio.create_task(self._answer_after_quiet())
             raise StopResponse()
         self._slow_endpointing(False)
         self.call_log.user_raw[new_message.id] = turn.said if turn.said != fixed else raw
+        self.call_log.feed.turn(raw, "related", text=turn.said if turn.said != raw else fixed,
+                                reason=verdict.reason, by=verdict.by, confidence=verdict.confidence)
         if turn.say:  # the number read-back / "where was I wrong?": said as is, no AI request
             self._say_next = turn.say
             log.info("Heard %r, agent says %r", raw, turn.say)
@@ -861,20 +881,25 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
 
     # Phone caller: LiveKit puts the SIP numbers on the participant's attributes.
+    # Web test: the SmenX website's Test page, talking through the browser microphone (works like console mode).
     caller_number = dialed_number = None
     is_console = ctx.is_fake_job()
+    web_test = False
     if not is_console:  # console mode has no phone caller
         try:
             participant = await asyncio.wait_for(ctx.wait_for_participant(), timeout=30)
             caller_number = participant.attributes.get("sip.phoneNumber") or None
             dialed_number = participant.attributes.get("sip.trunkPhoneNumber") or None
+            web_test = is_web_test(participant.attributes) and not caller_number
         except asyncio.TimeoutError:
             log.info("No caller joined within 30 s")
+    if web_test:
+        log.info("Test from the SmenX website (browser microphone)")
 
     call_log = CallLog(
         {
             # console tests are marked so they are easy to spot in SmenX Calls
-            "caller_number": caller_number or ("Console test" if is_console else None),
+            "caller_number": caller_number or ("Console test" if is_console else "Web test" if web_test else None),
             "dialed_number": dialed_number,
             "started_at": started.isoformat(),
         }
@@ -921,6 +946,8 @@ async def entrypoint(ctx: JobContext) -> None:
             "preemptive_generation": {"enabled": False},
         },
     )
+    if web_test:
+        call_log.feed = LiveFeed(ctx.room)
     call_log.watch(session)
     recorder: RecorderIO | None = None
 

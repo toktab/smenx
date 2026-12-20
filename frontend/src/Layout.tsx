@@ -1,4 +1,4 @@
-import { AudioLines, Phone, Settings } from "lucide-react";
+import { AudioLines, Mic, Phone, Settings } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "./api/client";
@@ -124,6 +124,11 @@ export function Layout() {
             </NavLink>
           </div>
           <SystemStatus />
+          {/* Test call: its own page in a new tab, so it can also be opened on a phone */}
+          <Link to="/test" target="_blank" className="btn ml-auto h-9 shrink-0 gap-1.5 px-3 text-sm md:ml-0" title={t("nav.testHint")}>
+            <Mic size={16} />
+            {t("nav.test")}
+          </Link>
         </nav>
       </header>
       <main className="flex min-h-0 flex-1 flex-col">
