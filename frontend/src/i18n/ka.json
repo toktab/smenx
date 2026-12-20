@@ -327,7 +327,7 @@
   "test.view.console": "კონსოლი",
   "test.view.simple": "მარტივი",
   "test.intro": "აგენტთან საუბარი ზუსტად ისე, როგორც start-console.bat: იგივე AI, იგივე შემოწმებები, ზარი ინახება ზარებში როგორც \"Web test\". ტელეფონზე მიიდეთ ყურთან, როგორც ჩვეულებრივ ზარზე.",
-  "test.needsAgent": "აგენტი ჩართული უნდა იყოს და ზარებს ელოდებოდეს: phone_agent\\start-agent.bat. ტელეფონზე საჭიროა https (Start SmenX for phone.bat).",
+  "test.needsAgent": "Start SmenX აგენტსაც რთავს (ფანჯარა: SmenX - phone agent). ტელეფონზე საჭიროა https: Start SmenX for phone.bat.",
   "test.start": "დაწყება",
   "test.again": "ხელახლა",
   "test.end": "დასრულება",
@@ -355,5 +355,5 @@
   "test.allowMic": "დაუშვით მიკროფონი, როცა გკითხავთ",
   "test.needHttps": "ბრაუზერი აქ მიკროფონს ბლოკავს. ტელეფონზე გვერდი https-ით უნდა გაიხსნას: ჩართეთ SmenX ფაილით \"Start SmenX for phone.bat\" და გახსენით მის მიერ ნაჩვენები https მისამართი.",
   "test.micBlocked": "მიკროფონი დაბლოკილია. დაუშვით ის ამ საიტისთვის ბრაუზერის პარამეტრებში და ისევ დააჭირეთ დაწყებას.",
-  "test.noAgent": "აგენტმა არ უპასუხა. ჩართულია phone_agent\\start-agent.bat (და არა start-console.bat)?"
+  "test.noAgent": "აგენტმა არ უპასუხა. ღიაა ფანჯარა \"SmenX - phone agent\"? თუ არა, ჩართეთ phone_agent\\start-agent.bat (ან ხელახლა Start SmenX) და ნახეთ ამ ფანჯარაში შეცდომა."
 }

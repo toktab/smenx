@@ -327,7 +327,7 @@
   "test.view.console": "Console",
   "test.view.simple": "Simple",
   "test.intro": "Talks to the phone agent exactly like start-console.bat: same AI, same checks, and the call is saved in Calls as \"Web test\". On a phone, hold it to your ear like a normal call.",
-  "test.needsAgent": "The phone agent must be running and waiting for calls: phone_agent\\start-agent.bat. On a phone use https (Start SmenX for phone.bat).",
+  "test.needsAgent": "Start SmenX starts the phone agent too (its window: SmenX - phone agent). On a phone use https: Start SmenX for phone.bat.",
   "test.start": "Start",
   "test.again": "Start again",
   "test.end": "End",
@@ -355,5 +355,5 @@
   "test.allowMic": "Allow the microphone when asked",
   "test.needHttps": "This browser blocks the microphone here. On a phone the page must be opened over https: start SmenX with \"Start SmenX for phone.bat\" and open the https address it shows.",
   "test.micBlocked": "The microphone is blocked. Allow it for this site in the browser settings and press Start again.",
-  "test.noAgent": "The agent did not pick up. Is phone_agent\\start-agent.bat running (not start-console.bat)?"
+  "test.noAgent": "The agent did not pick up. Is the \"SmenX - phone agent\" window open? If not, start phone_agent\\start-agent.bat (or Start SmenX again) and look in that window for an error."
 }
