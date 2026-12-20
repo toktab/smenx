@@ -38,10 +38,18 @@ export interface VerifyField {
   agree?: number;
   listens?: number;
   suggestion?: string; // two or more listens heard this instead
+  corrected_from?: string; // the note had this; the listens all heard `value`, so the note was changed
   heard?: VerifyListen[];
   start?: number;
   end?: number;
+  spans?: [number, number][]; // the pieces of the recording that were listened to
   error?: string;
+}
+
+export interface FieldChecked {
+  value: string; // what a person confirmed or typed
+  at: string;
+  original: string; // the note's value before
 }
 
 export interface CallVerify {
@@ -49,6 +57,7 @@ export interface CallVerify {
   done: number;
   total: number;
   fields: Partial<Record<VerifyFieldKey, VerifyField>>;
+  checked?: Partial<Record<VerifyFieldKey, FieldChecked>>; // confirmed by a person
 }
 
 export interface CallTurn {
@@ -150,6 +159,10 @@ export const useResummarize = () => useCallMutation((id: number) => api(`/calls/
 export const useCheckNumber = () =>
   useCallMutation(({ id, key, verified }: { id: number; key: string; verified: string | null }) =>
     api(`/calls/${id}/numbers/${encodeURIComponent(key)}`, { method: "PATCH", json: { verified } }),
+  );
+export const useCheckField = () =>
+  useCallMutation(({ id, field, value }: { id: number; field: VerifyFieldKey; value: string | null }) =>
+    api(`/calls/${id}/fields/${field}`, { method: "PATCH", json: { value } }),
   );
 export const useVerifyCall = () => useCallMutation((id: number) => api(`/calls/${id}/verify`, { method: "POST" }));
 export const useDeleteCall = () => useCallMutation((id: number) => api(`/calls/${id}`, { method: "DELETE" }));

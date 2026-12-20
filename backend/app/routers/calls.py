@@ -168,7 +168,10 @@ async def _summarize(cid: int, model: str | None = None) -> None:
         try:
             if not model:
                 models = await asyncio.to_thread(ai.list_models)
-                model = ai.default_model(models)
+                fast = get_settings().call_note_model
+                # a quick model by default: the note is ready seconds after the call (the fields are then checked
+                # by ear anyway); the bigger models took 30-50 s
+                model = fast if fast and fast in {m["id"] for m in models} else ai.default_model(models)
                 if not model:
                     raise ai.AIError("no_model", "No AI model available", 502)
             note = await asyncio.to_thread(ai.summarize_call, model, turns, caller, started, lang)
@@ -243,11 +246,21 @@ async def _refine_and_summarize(cid: int) -> None:
 _verifying: set[int] = set()
 
 
-def _save_verify(cid: int, result: dict) -> None:
+def _save_verify(cid: int, result: dict, fixed: dict | None = None) -> None:
+    """fixed: field -> the value all the listens heard instead of the note's (written into the note,
+    unless a person already checked that field)."""
     with SessionLocal() as db:
         c = db.get(CallNote, cid)
         if c is not None and isinstance(c.note, dict):
-            c.note = {**c.note, "verify": dict(result)}
+            mine = (c.note.get("verify") or {}).get("checked") or {}
+            for field, value in (fixed or {}).items():
+                if field not in mine:
+                    c.note = {**c.note, _NOTE_KEY[field]: value}
+            now = dict(result)
+            checked = (c.note.get("verify") or {}).get("checked")
+            if checked:  # a person may confirm a field while the check is running
+                now["checked"] = checked
+            c.note = {**c.note, "verify": now}
             db.commit()
 
 
@@ -282,11 +295,14 @@ async def _verify(cid: int) -> None:
             models = await asyncio.to_thread(ai.list_models)
             listeners = call_verify.listen_models(models)
             first = ai.default_model(models)
-            judges = list(dict.fromkeys([*([first] if first else []), *listeners]))  # busy: the next one judges
+            # the fast listener models judge first (a few words to compare); busy: the next one judges
+            judges = list(dict.fromkeys([*listeners, *([first] if first else [])]))
         except Exception as e:  # noqa: BLE001
             listeners, judges = [], []
             log.warning("call %s: no AI models for the check (%s)", cid, getattr(e, "message", e))
-        for field, (value, times) in todo.items():
+        lock = asyncio.Lock()
+
+        async def one(field: str, value: str, times: list[float]) -> None:
             spans = call_verify.clip_spans(turns, times)
             try:
                 if not spans:
@@ -296,12 +312,16 @@ async def _verify(cid: int) -> None:
                 r.update(start=spans[0][0], end=spans[-1][1], spans=spans)
             except Exception as e:  # noqa: BLE001
                 log.warning("call %s: %s not checked (%s)", cid, field, e)
-                r = {"value": value, "error": str(e)[:200]}
-            result["fields"][field] = r
-            result["done"] += 1
-            await asyncio.to_thread(_save_verify, cid, result)
+                r = {"value": value, "error": str(e)[:200], "spans": spans}
+            async with lock:  # each field shows on the website as soon as it is done
+                result["fields"][field] = r
+                result["done"] += 1
+                await asyncio.to_thread(_save_verify, cid, result)
+
+        await asyncio.gather(*(one(f, v, t) for f, (v, t) in todo.items()))  # all fields at once
         result["status"] = "done"
-        await asyncio.to_thread(_save_verify, cid, result)
+        fixed = {f: r["value"] for f, r in result["fields"].items() if r.get("corrected_from")}
+        await asyncio.to_thread(_save_verify, cid, result, fixed)
         log.info("call %s checked by ear: %s", cid,
                  ", ".join(f"{k} {v.get('percent')}%" for k, v in result["fields"].items()))
     except Exception:  # noqa: BLE001
@@ -498,6 +518,43 @@ def check_number(cid: int, key: str, body: NumberCheck, db: Session = Depends(ge
         m.pop("verified", None)
         m.pop("verified_at", None)
     c.numbers = nums  # a new list, so the JSON column is saved
+    db.commit()
+    return {"call": _out(c)}
+
+
+class FieldCheck(BaseModel):
+    value: str | None = Field(default=None, max_length=300)  # the right value; None or "" takes the check back
+
+
+_NOTE_KEY = {"name": "client_name", "number": "callback_number", "wants": "wants", "time": "wanted_time"}
+
+
+@router.patch("/calls/{cid}/fields/{field}")
+def check_field(cid: int, field: str, body: FieldCheck, db: Session = Depends(get_db)):
+    """A person listened to the moment and confirmed the name / number / reason / time, or typed the right one."""
+    if field not in _NOTE_KEY:
+        raise ApiError(404, "not_found", "Unknown field")
+    c = db.get(CallNote, cid)
+    if c is None or not isinstance(c.note, dict):
+        raise ApiError(404, "not_found", "Call not found")
+    note = dict(c.note)
+    verify = dict(note.get("verify") or {})
+    checked = dict(verify.get("checked") or {})
+    value = (body.value or "").strip()
+    if value:
+        if field == "number":
+            value = _clean_number(value)
+        prev = checked.get(field) or {}
+        original = prev["original"] if "original" in prev else str(note.get(_NOTE_KEY[field]) or "")
+        checked[field] = {"value": value, "at": datetime.now(timezone.utc).isoformat(), "original": original}
+        note[_NOTE_KEY[field]] = value
+    else:
+        old = checked.pop(field, None)
+        if old and old.get("original"):
+            note[_NOTE_KEY[field]] = old["original"]
+    verify["checked"] = checked
+    note["verify"] = verify
+    c.note = note
     db.commit()
     return {"call": _out(c)}
 

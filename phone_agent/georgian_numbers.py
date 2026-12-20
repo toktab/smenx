@@ -292,11 +292,34 @@ def _split_glued(w: str) -> list[tuple[int, str]] | None:
     return out if len(out) >= 2 else None
 
 
+def _stretched(word: str) -> list[str]:
+    """Ways a number word comes out when said slowly or misheard: "ცხრაა" (a vowel held), "ნოლა" ("ნოლ" + a
+    trailing "ა"), "ოთხა" ("ოთხი" with the last vowel swapped)."""
+    w = word.lower()
+    out = []
+    flat = re.sub(r"(.)\1+", r"\1", w)
+    if flat != w:
+        out.append(flat)
+    for x in (w, flat):
+        if len(x) > 3 and x[-1] in "აეოუი":
+            out += [x[:-1], x[:-1] + "ი"]
+    return out
+
+
 def _tokens(word: str) -> list[tuple[int, str]] | None:
     if word.isdigit():
         return [(-1, word)]  # digits as written
     one = _word(word)
-    return [one] if one else _split_glued(word)
+    if one:
+        return [one]
+    glued = _split_glued(word)
+    if glued:
+        return glued
+    for other in _stretched(word):
+        one = _word(other)
+        if one and one[1] == "n":
+            return [one]
+    return None
 
 
 def _drop_echoes(tokens: list[tuple[int, str]]) -> list[tuple[int, str]]:

@@ -366,5 +366,15 @@
   "calls.ear.maybe": "შესაძლოა:",
   "calls.ear.again": "ყურით შემოწმება",
   "calls.ear.againHint": "ხელახლა (სამჯერ) მოისმენს, სად თქვა აბონენტმა სახელი, ნომერი, მიზეზი და დრო",
-  "calls.ear.progress": "მოწმდება {done}/{total}…"
+  "calls.ear.progress": "მოწმდება {done}/{total}…",
+  "calls.ear.checkedByYou": "თქვენ შეამოწმეთ",
+  "calls.ear.listen": "მოსმენა {n}",
+  "calls.ear.listenHint": "მხოლოდ ამ ნაწილის მოსმენა (აბონენტის სიტყვები)",
+  "calls.ear.pleaseCheck": "მოუსმინეთ და შეამოწმეთ:",
+  "calls.ear.correct": "სწორია",
+  "calls.ear.fix": "შესწორება",
+  "calls.ear.typeRight": "ჩაწერეთ, რაც აბონენტმა თქვა",
+  "calls.ear.was": "იყო",
+  "calls.ear.undo": "გაუქმება",
+  "calls.ear.correctedFrom": "ხელახლა მოსმენით შესწორდა, იყო"
 }

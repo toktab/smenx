@@ -33,7 +33,7 @@ from livekit.agents.voice.recorder_io import RecorderIO
 import livekit.agents.voice.recorder_io.recorder_io as _recorder_mod
 from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
 
-from georgian_numbers import speak_numbers_georgian
+from georgian_numbers import read_spoken_numbers, speak_numbers_georgian
 from live_feed import LiveFeed, is_web_test
 from number_capture import ASK_AGAIN, ASK_WHOLE, WHERE_WRONG, NumberCapture
 from number_moments import NumberMoments
@@ -913,6 +913,41 @@ async def drop_tags(text):
         yield _TAG.sub("", held)
 
 
+_SENTENCE_END = re.compile(r"[.!?…]+\s+|[.!?…]+$")
+_DIGIT_RUN = re.compile(r"\d[\d\s\-]{4,}\d")
+
+
+def _says_a_number(sentence: str) -> bool:
+    """A phone number (6+ digits, in digits or Georgian words) in what the AI is about to say."""
+    if sum(len(re.sub(r"\D", "", m)) for m in _DIGIT_RUN.findall(sentence)) >= 6:
+        return True
+    _, numbers = read_spoken_numbers(sentence, min_digits=6)
+    return bool(numbers)
+
+
+async def drop_number_readback(text):
+    """NUMBER_READBACK=0: the caller's number is never said back, even when the AI writes it anyway.
+    Works sentence by sentence; a sentence with a phone number in it is left out."""
+    if NUMBER_READBACK:
+        async for piece in text:
+            yield piece
+        return
+    held = ""
+    async for piece in text:
+        held += piece
+        while True:
+            m = _SENTENCE_END.search(held)
+            if not m or m.end() == len(held) and not held.endswith((" ", "\n")):
+                break
+            sentence, held = held[: m.end()], held[m.end():]
+            if _says_a_number(sentence):
+                log.info("Left out of the AI's reply (it read the caller's number back): %s", sentence.strip())
+            else:
+                yield sentence
+    if held and not _says_a_number(held):
+        yield held
+
+
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load()
 
@@ -985,7 +1020,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # wait for the caller to really finish, and don't start the AI early on half-heard words:
         # every early start is one more AI request (free tiers allow only a few per minute)
         # the voice gets numbers as Georgian words (599 12 34 56, 15:30, 50₾); the saved text keeps digits
-        tts_text_transforms=["filter_markdown", "filter_emoji", drop_tags, speak_numbers_georgian],
+        tts_text_transforms=["filter_markdown", "filter_emoji", drop_tags, drop_number_readback, speak_numbers_georgian],
         turn_handling={
             "endpointing": {"min_delay": ENDPOINT_DELAY_S},
             "interruption": {"min_duration": INTERRUPT_MIN_S, "min_words": INTERRUPT_MIN_WORDS},
@@ -1006,6 +1041,12 @@ async def entrypoint(ctx: JobContext) -> None:
         await call_log.finish()
 
     ctx.add_shutdown_callback(on_shutdown)
+
+    @session.on("close")
+    def _session_closed(_ev) -> None:
+        # the caller hung up (or the web test pressed End): save the call now, not when LiveKit closes the
+        # empty room 20 seconds later (the website showed the call as still going until then)
+        ctx.shutdown(reason="call ended")
 
     agent = PhoneAgent(
         call_log,

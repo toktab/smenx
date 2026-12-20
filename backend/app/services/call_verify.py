@@ -221,7 +221,23 @@ def score(field: str, listens: list[dict]) -> dict:
     best = max(others.items(), key=lambda kv: kv[1], default=None)
     if best and best[1] >= 2 and best[1] > agree:
         out["suggestion"] = shown[best[0]]
+        out["suggestion_count"] = best[1]
     return out
+
+
+def correct_by_ear(r: dict) -> dict:
+    """No listen heard the note's value, and two or three heard the same other one: that one is taken
+    (the note was written from the live speech recognition, which misheard). The old value is kept."""
+    if r.get("suggestion") and not r.get("agree") and r.get("suggestion_count", 0) >= 2:
+        r["corrected_from"] = r["value"]
+        r["value"] = r.pop("suggestion")
+        r["agree"] = r.pop("suggestion_count")
+        r["percent"] = round(100 * r["agree"] / r["listens"]) if r.get("listens") else None
+        for x in r.get("heard") or []:
+            if not x.get("error"):
+                key = _digits_of if r.get("field") == "number" else _norm
+                x["agrees"] = bool(x.get("value")) and key(x["value"]) == key(r["value"])
+    return r
 
 
 def listen_models(models: list[dict]) -> list[str]:
@@ -264,7 +280,7 @@ def verify_field(field: str, note_value: str, wav: bytes, gemini_models: list[st
         log.warning("verify %s: judging failed (%s)", field, getattr(e, "message", e))
         for x in listens:
             x.setdefault("agrees", False)
-    return {"value": note_value, **score(field, listens), "heard": listens}
+    return correct_by_ear({"field": field, "value": note_value, **score(field, listens), "heard": listens})
 
 
 def fields_to_check(note: dict, numbers: list[dict]) -> dict[str, tuple[str, list[float]]]:

@@ -1,8 +1,8 @@
 import clsx from "clsx";
-import { AlertTriangle, Check, Ear, Loader2, Phone, PhoneCall, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Ear, Loader2, Pause, Phone, PhoneCall, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useCall, useCalls, useDeleteCall, useMarkCall, useResummarize, useVerifyCall, type Call, type CallVerify, type VerifyField, type VerifyFieldKey } from "../api/callHooks";
+import { useCall, useCalls, useDeleteCall, useMarkCall, useResummarize, useVerifyCall, useCheckField, type Call, type FieldChecked, type VerifyField, type VerifyFieldKey } from "../api/callHooks";
 import { activeTurn, CallPlayerBar, useCallPlayer, type CallPlayerState } from "../components/calls/CallPlayer";
 import { FixedText } from "../components/calls/FixedText";
 import { NumberMoments } from "../components/calls/NumberMoments";
@@ -86,9 +86,21 @@ function CallRow({ c, active, onOpen }: { c: Call; active: boolean; onOpen: () =
 const JUMP_BEFORE_S = 0.3; // start a moment early so the first sound isn't cut
 
 /** How sure we are of a field after listening to it again three times: a percentage, and what each listen heard. */
-function EarCheck({ check, running }: { check?: VerifyField; running: boolean }) {
+function EarBadge({ check, running, checked, open, onToggle }: {
+  check?: VerifyField;
+  running: boolean;
+  checked?: FieldChecked;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  if (checked) {
+    return (
+      <span className="tag tag-green ml-auto normal-case tracking-normal">
+        <Check size={12} /> {t("calls.ear.checkedByYou")}
+      </span>
+    );
+  }
   if (!check) {
     return running ? (
       <span className="ml-auto flex items-center gap-1 text-[11px] font-semibold normal-case tracking-normal text-muted">
@@ -98,43 +110,44 @@ function EarCheck({ check, running }: { check?: VerifyField; running: boolean })
   }
   if (check.error || check.percent == null) {
     return (
-      <span className="ml-auto text-[11px] font-semibold normal-case tracking-normal text-muted" title={check.error}>
-        {t("calls.ear.notChecked")}
+      <span className="tag tag-red ml-auto normal-case tracking-normal" title={check.error}>
+        <Ear size={12} /> {t("calls.ear.notChecked")}
       </span>
     );
   }
   const pct = check.percent;
-  const tone = pct >= 90 ? "tag-green" : pct >= 50 ? "tag-orange" : "tag-red";
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className={clsx("tag ml-auto tabular normal-case tracking-normal", tone)}
-        title={t("calls.ear.hint", { agree: check.agree ?? 0, listens: check.listens ?? 0 })}
-      >
-        <Ear size={12} /> {pct}%
-      </button>
-      {open && (
-        <div className="basis-full pt-2 text-[12px] font-normal normal-case tracking-normal text-[var(--text-2)]">
-          <div className="mb-1 font-semibold">{t("calls.ear.title", { agree: check.agree ?? 0, listens: check.listens ?? 0 })}</div>
-          <ul className="space-y-0.5">
-            {(check.heard ?? []).map((h, i) => (
-              <li key={i} className="flex gap-1.5">
-                <span className={clsx("shrink-0 font-bold", h.error ? "text-muted" : h.agrees ? "text-green" : "text-red")}>
-                  {h.error ? "–" : h.agrees ? "✓" : "✗"}
-                </span>
-                <span className="min-w-0">
-                  <span className="text-muted">{h.by.startsWith("gemini") ? "Gemini" : h.by}:</span>{" "}
-                  {h.error ? <i className="text-muted">{t("calls.ear.failed")}</i> : h.value || h.heard || <i className="text-muted">{t("calls.ear.nothing")}</i>}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </>
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      className={clsx("tag ml-auto tabular normal-case tracking-normal", pct >= 90 ? "tag-green" : pct >= 50 ? "tag-orange" : "tag-red")}
+      title={t("calls.ear.hint", { agree: check.agree ?? 0, listens: check.listens ?? 0 })}
+    >
+      <Ear size={12} /> {pct}%
+    </button>
+  );
+}
+
+function Heard({ check }: { check: VerifyField }) {
+  const t = useT();
+  return (
+    <div className="mt-2 rounded-md bg-[var(--bg)] px-2.5 py-2 text-[12px] text-[var(--text-2)]">
+      <div className="mb-1 font-semibold">{t("calls.ear.title", { agree: check.agree ?? 0, listens: check.listens ?? 0 })}</div>
+      <ul className="space-y-0.5">
+        {(check.heard ?? []).map((h, i) => (
+          <li key={i} className="flex gap-1.5">
+            <span className={clsx("shrink-0 font-bold", h.error ? "text-muted" : h.agrees ? "text-green" : "text-red")}>
+              {h.error ? "–" : h.agrees ? "✓" : "✗"}
+            </span>
+            <span className="min-w-0">
+              <span className="text-muted">{t("calls.ear.listen", { n: i + 1 })}:</span>{" "}
+              {h.error ? <i className="text-muted">{t("calls.ear.failed")}</i> : h.value || h.heard || <i className="text-muted">{t("calls.ear.nothing")}</i>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -147,6 +160,9 @@ function Field({
   phone,
   check,
   checking,
+  field,
+  callId,
+  checked,
 }: {
   label: string;
   value?: string;
@@ -156,27 +172,63 @@ function Field({
   phone?: boolean;
   check?: VerifyField;
   checking?: boolean;
+  field?: VerifyFieldKey;
+  callId?: number;
+  checked?: FieldChecked;
 }) {
   const t = useT();
+  const save = useCheckField();
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
   if (!value) return null;
-  const jumps = player?.hasAudio ? moments ?? [] : [];
+  const spans = player?.hasAudio ? check?.spans ?? [] : [];
+  const jumps = player?.hasAudio && !spans.length ? moments ?? [] : [];
+  const unsure = !checked && !!check && (check.error != null || check.percent == null || check.percent < 90);
+  const send = (v: string | null) =>
+    field &&
+    callId != null &&
+    save.mutate(
+      { id: callId, field, value: v },
+      { onSuccess: () => setEditing(false), onError: (e) => toast.error(e.message) },
+    );
   return (
-    <div className="bg-surface px-3.5 py-3">
+    <div className={clsx("bg-surface px-3.5 py-3", unsure && check?.percent != null && check.percent < 50 && "bg-[var(--red-soft)]")}>
       <div className="lbl flex flex-wrap items-center gap-2">
         {label}
-        <EarCheck check={check} running={!!checking} />
+        <EarBadge check={check} running={!!checking} checked={checked} open={open} onToggle={() => setOpen((o) => !o)} />
       </div>
-      {check?.suggestion && (
+      <div className="mt-1 text-[15px] font-semibold">
+        {phone ? <span className="ph text-sm">{value}</span> : value}
+        {extra && !checked && <span className="ml-1.5 text-xs font-normal text-muted">({extra})</span>}
+      </div>
+      {check?.corrected_from && !checked && (
+        <div className="mt-0.5 text-[12px] text-muted">
+          {t("calls.ear.correctedFrom")} <s>{phone ? formatPhone(check.corrected_from) || check.corrected_from : check.corrected_from}</s>
+        </div>
+      )}
+      {check?.suggestion && !checked && (
         <div className="mt-1 text-[12px] font-semibold text-orange">
           {t("calls.ear.maybe")} {phone ? formatPhone(check.suggestion) || check.suggestion : check.suggestion}
         </div>
       )}
-      <div className="mt-1 text-[15px] font-semibold">
-        {phone ? <span className="ph text-sm">{value}</span> : value}
-        {extra && <span className="ml-1.5 text-xs font-normal text-muted">({extra})</span>}
-      </div>
-      {jumps.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
+      {(spans.length > 0 || jumps.length > 0) && (
+        <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-1">
+          {spans.map(([a, b], i) => {
+            const key = `field-${field}-${i}`;
+            const on = player!.snippet === key && player!.playing;
+            return (
+              <button
+                key={key}
+                type="button"
+                className={clsx("btn h-8 px-2.5 text-[13px] tabular", on && "border-blue text-blue")}
+                title={t("calls.ear.listenHint")}
+                onClick={() => player!.playRange(key, a, b)}
+              >
+                {on ? <Pause size={13} /> : <Play size={13} />} {formatTime(a * 1000)}
+              </button>
+            );
+          })}
           {jumps.map((at, i) => (
             <button
               key={i}
@@ -191,16 +243,87 @@ function Field({
           ))}
         </div>
       )}
+      {(open || unsure) && check && !check.error && <Heard check={check} />}
+      {field && callId != null && (unsure || editing || checked) && (
+        <div className="mt-2">
+          {checked && !editing ? (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+              {checked.original && checked.original !== checked.value && (
+                <span>
+                  {t("calls.ear.was")} <s>{checked.original}</s>
+                </span>
+              )}
+              <button type="button" className="font-semibold text-blue hover:underline" onClick={() => send(null)}>
+                {t("calls.ear.undo")}
+              </button>
+            </div>
+          ) : editing ? (
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (draft.trim()) send(draft.trim());
+              }}
+            >
+              <input
+                autoFocus
+                className="input h-8 min-w-0 flex-1 text-sm"
+                value={draft}
+                inputMode={phone ? "tel" : undefined}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={t("calls.ear.typeRight")}
+              />
+              <button className="btn h-8 px-2.5 text-[13px]" disabled={save.isPending || !draft.trim()}>
+                {t("common.save")}
+              </button>
+              <button type="button" className="btn h-8 px-2.5 text-[13px]" onClick={() => setEditing(false)}>
+                ✕
+              </button>
+            </form>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[12px] font-semibold text-red">{t("calls.ear.pleaseCheck")}</span>
+              <button className="btn h-8 px-2.5 text-[13px]" disabled={save.isPending} onClick={() => send(value)}>
+                <Check size={13} /> {t("calls.ear.correct")}
+              </button>
+              <button
+                className="btn h-8 px-2.5 text-[13px]"
+                onClick={() => {
+                  setDraft(check?.suggestion || value);
+                  setEditing(true);
+                }}
+              >
+                {t("calls.ear.fix")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {field && callId != null && !unsure && !checked && !editing && check && (
+        <button
+          type="button"
+          className="mt-1 text-[11px] font-semibold text-muted hover:text-blue hover:underline"
+          onClick={() => {
+            setDraft(value);
+            setEditing(true);
+          }}
+        >
+          {t("calls.ear.fix")}
+        </button>
+      )}
     </div>
   );
 }
 
-function ear(v: CallVerify | undefined, key: VerifyFieldKey): { check?: VerifyField; checking: boolean } {
-  return { check: v?.fields?.[key], checking: v?.status === "running" };
+function ear(c: Call, key: VerifyFieldKey) {
+  const v = c.note?.verify;
+  return { check: v?.fields?.[key], checking: v?.status === "running", checked: v?.checked?.[key], field: key, callId: c.id };
 }
 
 /** The callback number in 5XX XX XX XX form: a number a person checked, else the note's, else the caller ID. */
 function callbackNumber(c: Call): { value?: string; extra?: string } {
+  const mine = c.note?.verify?.checked?.number?.value;
+  if (mine) return { value: formatPhone(mine) || mine };
   const verified = c.numbers?.find((x) => x.verified)?.verified;
   if (verified) return { value: formatPhone(verified) || verified };
   if (c.callback_digits) return { value: formatPhone(c.callback_digits), extra: c.callback_extra || undefined };
@@ -353,10 +476,10 @@ function CallDetailBody({
             </div>
             {fields > 0 && (
               <div className="grid gap-px overflow-hidden rounded-lg border border-line bg-[var(--border)] sm:grid-cols-2">
-                <Field label={t("calls.client")} value={n.client_name} moments={n.moments?.name} player={player} {...ear(n.verify, "name")} />
-                <Field label={t("calls.callback")} {...cb} moments={numberMoments(c)} player={player} phone={!!cb.value && /\d/.test(cb.value)} {...ear(n.verify, "number")} />
-                <Field label={t("calls.wants")} value={n.wants} moments={n.moments?.wants} player={player} {...ear(n.verify, "wants")} />
-                <Field label={t("calls.when")} value={n.wanted_time} moments={n.moments?.time} player={player} {...ear(n.verify, "time")} />
+                <Field label={t("calls.client")} value={n.client_name} moments={n.moments?.name} player={player} {...ear(c, "name")} />
+                <Field label={t("calls.callback")} {...cb} moments={numberMoments(c)} player={player} phone={!!cb.value && /\d/.test(cb.value)} {...ear(c, "number")} />
+                <Field label={t("calls.wants")} value={n.wants} moments={n.moments?.wants} player={player} {...ear(c, "wants")} />
+                <Field label={t("calls.when")} value={n.wanted_time} moments={n.moments?.time} player={player} {...ear(c, "time")} />
                 {fields % 2 === 1 && <div className="hidden bg-surface sm:block" />}
               </div>
             )}

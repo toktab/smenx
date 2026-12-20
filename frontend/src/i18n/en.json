@@ -366,5 +366,15 @@
   "calls.ear.maybe": "Maybe:",
   "calls.ear.again": "Check by ear",
   "calls.ear.againHint": "Listen again (three times) to where the caller said the name, number, reason and time",
-  "calls.ear.progress": "Checking {done}/{total}…"
+  "calls.ear.progress": "Checking {done}/{total}…",
+  "calls.ear.checkedByYou": "checked by you",
+  "calls.ear.listen": "Listen {n}",
+  "calls.ear.listenHint": "Play only this part (the caller's words)",
+  "calls.ear.pleaseCheck": "Listen and check:",
+  "calls.ear.correct": "Correct",
+  "calls.ear.fix": "Fix",
+  "calls.ear.typeRight": "Type what the caller said",
+  "calls.ear.was": "was",
+  "calls.ear.undo": "Undo",
+  "calls.ear.correctedFrom": "Heard again; the live line had"
 }

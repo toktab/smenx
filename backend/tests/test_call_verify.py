@@ -52,3 +52,40 @@ def test_fields_to_check_uses_note_moments_and_agent_numbers():
             "moments": {"name": [10.2], "number": [31.0], "time": []}}
     got = v.fields_to_check(note, [{"kind": "phone", "start": 50.5}])
     assert got == {"name": ("თორნიკე", [10.2]), "number": ("599380822", [31.0, 50.5])}
+
+
+def test_person_confirms_or_corrects_a_field(client=None):
+    from fastapi.testclient import TestClient
+    from app.db import SessionLocal
+    from app.main import app
+    from app.models import CallNote
+
+    with SessionLocal() as db:
+        c = CallNote(caller_number="test-verify", status="done",
+                     note={"client_name": "ნინო", "callback_number": "59938022", "verify": {"status": "done", "fields": {}}})
+        db.add(c)
+        db.commit()
+        cid = c.id
+    try:
+        tc = TestClient(app)
+        r = tc.patch(f"/api/calls/{cid}/fields/name", json={"value": "თორნიკე"}).json()["call"]["note"]
+        assert r["client_name"] == "თორნიკე" and r["verify"]["checked"]["name"]["original"] == "ნინო"
+        r = tc.patch(f"/api/calls/{cid}/fields/name", json={"value": "თორნიკე ბ."}).json()["call"]["note"]
+        assert r["verify"]["checked"]["name"]["original"] == "ნინო"
+        r = tc.patch(f"/api/calls/{cid}/fields/number", json={"value": "599 38 08 22"}).json()["call"]["note"]
+        assert r["callback_number"] == "599 38 08 22"
+        r = tc.patch(f"/api/calls/{cid}/fields/name", json={"value": None}).json()["call"]["note"]
+        assert r["client_name"] == "ნინო" and "name" not in r["verify"]["checked"]
+        assert tc.patch(f"/api/calls/{cid}/fields/other", json={"value": "x"}).status_code == 404
+    finally:
+        with SessionLocal() as db:
+            db.delete(db.get(CallNote, cid))
+            db.commit()
+
+
+def test_all_listens_heard_another_value_corrects_it():
+    listens = [{"by": "Scribe", "value": "599380822"}, {"by": "a", "value": "599 38 08 22"}, {"by": "b", "value": "599380822"}]
+    v.judge([], "number", "59938022", listens)
+    r = v.correct_by_ear({"field": "number", "value": "59938022", **v.score("number", listens), "heard": listens})
+    assert r["value"] == "599380822" and r["corrected_from"] == "59938022" and r["percent"] == 100
+    assert all(x["agrees"] for x in r["heard"])

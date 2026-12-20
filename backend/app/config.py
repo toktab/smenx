@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     call_rescribe: bool = True
     # after a call, listen 3 times to where the caller said name / number / reason / time, and score each (0 = off)
     call_verify: bool = True
+    # the model that writes the call note right after a call ("" = the default AI model)
+    call_note_model: str = "gemini-3.5-flash-lite"
     # Gemini models that listen (two listeners; each takes every second one, the next one is its backup)
     call_verify_models: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-latest,gemini-flash-lite-latest"
     # LiveKit for the website's Test call (empty = read from phone_agent/.env)
