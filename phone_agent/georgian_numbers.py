@@ -364,6 +364,30 @@ def expected_digits(digits: str) -> int | None:
     return None
 
 
+# Words a caller says while dictating a number. "ნუ" right before a digit is often "ნული" (zero) cut short by
+# speech recognition ("ნუ რვა" = "ნული რვა" = 08): it counts as 0 when that makes the number the right length.
+_FILLERS = {"ნუ", "აი", "ამ", "ეე", "ეეე", "ემ", "მმ", "მმმ", "ანუ", "ჰმ", "აა", "ააა", "ესე", "ეგრე"}
+_FILLER = (-2, "")
+
+
+def _best_groups(tokens: list[tuple[int, str]], words: list[str]) -> tuple[list[str], str]:
+    skip = _groups([t for t in tokens if t != _FILLER])
+    digits = "".join(skip)
+    if _FILLER not in tokens:
+        return skip, digits
+    zero_tokens, fill_words = [], iter(w for w in words if w in _FILLERS)
+    for t in tokens:
+        if t == _FILLER:
+            zero_tokens.append((0, "n") if next(fill_words, "") == "ნუ" else None)
+        else:
+            zero_tokens.append(t)
+    zero = _groups([t for t in zero_tokens if t is not None])
+    want = expected_digits("".join(zero))
+    if want and len("".join(zero)) == want and len(digits) != want:
+        return zero, "".join(zero)
+    return skip, digits
+
+
 def read_spoken_numbers(text: str, min_digits: int = 7) -> tuple[str, list[str]]:
     """The caller's line with every dictated phone number as clean digits, and those numbers.
     'ნომერი არის ხუთი ცხრა 96, 1096.' -> ('ნომერი არის 59 96 1096.', ['59 96 1096'])"""
@@ -371,6 +395,10 @@ def read_spoken_numbers(text: str, min_digits: int = 7) -> tuple[str, list[str]]
     runs: list[list[tuple[re.Match, list]]] = []
     for m, toks in found:
         if toks is None:
+            # a filler in the middle of a number ("599, 38, ნუ, 08") does not end it
+            if m.group(0).lower() in _FILLERS and runs and runs[-1] and _RUN_GAP.match(text[runs[-1][-1][0].end():m.start()]):
+                runs[-1].append((m, [_FILLER]))
+                continue
             runs.append([])
             continue
         if runs and runs[-1] and _RUN_GAP.match(text[runs[-1][-1][0].end():m.start()]):
@@ -379,14 +407,15 @@ def read_spoken_numbers(text: str, min_digits: int = 7) -> tuple[str, list[str]]
             runs.append([(m, toks)])
     out, last, numbers = [], 0, []
     for run in runs:
+        while run and run[-1][1] == [_FILLER]:
+            run = run[:-1]
         if not run:
             continue
         tokens = [t for _, toks in run for t in toks]
-        groups = _groups(tokens)
-        digits = "".join(groups)
+        groups, digits = _best_groups(tokens, [m.group(0).lower() for m, _ in run])
         want = expected_digits(digits)
         if want and len(digits) != want:  # 'ხუთი 5, 5, 5 37 37 10': is one digit written twice?
-            fewer = _groups(_drop_echoes(tokens))
+            fewer = _groups(_drop_echoes([t for t in tokens if t != _FILLER]))
             if len("".join(fewer)) == want:
                 groups, digits = fewer, "".join(fewer)
         if len(digits) < min_digits or (len(groups) < 2 and not run[0][0].group(0).isdigit()):

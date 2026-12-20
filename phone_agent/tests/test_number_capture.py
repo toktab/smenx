@@ -165,6 +165,30 @@ def test_voice_gets_marked_number_in_pieces():
     assert asyncio.run(run()) == "ხუთი ცხრა ცხრა, თორმეტი... დანარჩენი?"
 
 
+
+def test_call_20_dec_fillers_and_lone_zero():
+    """Web test call of 20 Dec: "ნუ რვა" was "ნული რვა" (08), and a lone "ნული" after "599 38... დანარჩენი?"
+    went to the AI, which made up the rest of the number."""
+    from georgian_numbers import read_spoken_numbers
+    assert read_spoken_numbers("Ხუთი ცხრა ცხრა, ოცდათვრამეტი, ნუ რვა, 22.")[1] == ["599 38 0 8 22"]
+    assert read_spoken_numbers("ხუთი ცხრა ცხრა, ოცდათვრამეტი, ამ, ნული რვა, ოცდაორი")[1] == ["599 38 0 8 22"]
+    assert read_spoken_numbers("კი ნუ ხვალ მოვალ")[1] == []
+    nc = NumberCapture(max_holds=0)
+    nc.ai_said("ტელეფონის ნომერი?")
+    t = nc.turn("ხუთი ცხრა ცხრა, ოცდათვრამეტი.")
+    assert t.numbers == ["599 38"] and t.say
+    nc.ai_said(t.say)
+    t = nc.turn("Ნული")
+    assert t.numbers == ["599 38 0"] and "დანარჩენი" in t.say and not t.for_ai
+    nc.ai_said(t.say)
+    t = nc.turn("რვა ოცდაორი")
+    assert t.numbers == ["599 38 0 8 22"] and "სწორად გავიგე" in t.say
+    nc = NumberCapture(max_holds=0)
+    nc.ai_said("ტელეფონის ნომერი?")
+    nc.ai_said(nc.turn("ხუთი ცხრა ცხრა, ოცდათვრამეტი.").say)
+    assert nc.turn("ბოდიში ხვალ რომელ საათზე?").for_ai  # a question still goes to the AI
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

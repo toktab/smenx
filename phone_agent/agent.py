@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -212,7 +213,10 @@ GEMINI_THINKING = env("GEMINI_THINKING", "minimal").lower()  # minimal | low | m
 GROQ_REASONING = env("GROQ_REASONING", "low").lower()  # gpt-oss on Groq: low | medium | high
 GEMINI_KEY = env("GOOGLE_API_KEY") or backend_env("GEMINI_API_KEY")
 GEMINI_MODEL = env("GEMINI_MODEL", "gemini-3.5-flash-lite")
-GEMINI_BACKUP_MODELS = [m.strip() for m in env("GEMINI_BACKUP_MODELS").split(",") if m.strip()]
+# a second Gemini before Groq: Gemini often stalls for a few seconds on one model, and Groq's gpt-oss speaks
+# poor Georgian (20 Dec web test: made-up number, "[END_CALL]" said aloud, lists). "-" = no Gemini backup.
+GEMINI_BACKUP_MODELS = [m.strip() for m in env("GEMINI_BACKUP_MODELS", "gemini-3.1-flash-lite").split(",")
+                        if m.strip() and m.strip() != "-"]
 MISTRAL_KEY = env("MISTRAL_API_KEY") or backend_env("MISTRAL_API_KEY")
 MISTRAL_MODEL = env("MISTRAL_MODEL", "mistral-medium-latest")
 GROQ_KEY = env("GROQ_API_KEY") or backend_env("GROQ_API_KEY")
@@ -260,6 +264,7 @@ DEFAULT_CLOSING = "გმადლობთ დარეკვისთვის
 INSTRUCTIONS = """You are the phone assistant of a business. The staff could not answer this call, so you answer it.
 Speak Georgian only, polite and formal (თქვენ form), but SHORT: one sentence per turn, two at most, about 15 words.
 Say only what is needed. No small talk, no lists, no emoji, no markdown, no links.
+Never write brackets, tool names or tags like [END_CALL]: to end the call, call the end_call tool.
 Do not start with filler ("რა თქმა უნდა", "გასაგებია", "მადლობა, რომ ...", "კარგი კითხვაა"). Do not repeat what the caller
 just said, except a phone number and the summary at the end. Ask one thing at a time.
 Good examples: "როგორ გქვიათ?" / "რომელი დღე და საათი გაწყობთ?" / "ამის შესახებ ინფორმაცია არ მაქვს, თანამშრომელი დაგიკავშირდებათ."
@@ -868,6 +873,26 @@ def build_tts(profile: dict) -> tuple[lk_tts.TTS, lk_tts.TTS, str]:
     return lk_tts.FallbackAdapter([eleven, azure_tts]), eleven, key  # ElevenLabs down or out of credits -> Azure voice
 
 
+_TAG = re.compile(r"\[[A-Z_ ]{3,}\]|\[System note[^\]]*\]?")
+
+
+async def drop_tags(text):
+    """An AI that writes "[END_CALL]" or copies a system note into its answer: never said aloud."""
+    held = ""  # a tag can come split over pieces: hold text from an open "[" until it closes
+    async for piece in text:
+        held += piece
+        cut = held.rfind("[")
+        if cut != -1 and "]" not in held[cut:] and len(held) - cut < 200:
+            out, held = held[:cut], held[cut:]
+        else:
+            out, held = held, ""
+        out = _TAG.sub("", out)
+        if out:
+            yield out
+    if held:
+        yield _TAG.sub("", held)
+
+
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load()
 
@@ -940,7 +965,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # wait for the caller to really finish, and don't start the AI early on half-heard words:
         # every early start is one more AI request (free tiers allow only a few per minute)
         # the voice gets numbers as Georgian words (599 12 34 56, 15:30, 50₾); the saved text keeps digits
-        tts_text_transforms=["filter_markdown", "filter_emoji", speak_numbers_georgian],
+        tts_text_transforms=["filter_markdown", "filter_emoji", drop_tags, speak_numbers_georgian],
         turn_handling={
             "endpointing": {"min_delay": ENDPOINT_DELAY_S},
             "preemptive_generation": {"enabled": False},

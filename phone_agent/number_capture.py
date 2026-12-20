@@ -119,6 +119,12 @@ class Turn:
     numbers: list[str] = field(default_factory=list)
 
 
+def _non_number_words(text: str) -> int:
+    """Words in the line that are not number words, fillers or "my number is"."""
+    from georgian_numbers import _FILLERS, _tokens
+    return sum(1 for w in _WORDS.findall(text) if _tokens(w) is None and w.lower() not in _FILLERS and w.lower() not in _INTRO)
+
+
 class NumberCapture:
     def __init__(self, max_holds: int = 3, max_tries: int = MAX_TRIES) -> None:
         self.held = ""  # caller's words not answered yet
@@ -227,6 +233,15 @@ class NumberCapture:
             joined = f"{self.partial} {piece}".strip()
             if piece and len(_digits(joined)) == expected_digits(_digits(joined)):
                 return self._retry(joined, clean, said)
+            # still not all of it ("0" after "599 38..."): keep what we have and ask only for the rest again,
+            # instead of letting the answering AI guess the missing digits
+            want = expected_digits(_digits(joined))
+            if piece and want and len(_digits(joined)) < want and not _non_number_words(said):
+                if self.tries >= self.max_tries:
+                    return self._give_up(clean, said, joined)
+                self.partial, self.pending = joined, ""
+                self.tries += 1
+                return Turn(hold=False, said=said, say=ASK_REST.format(n=PHONE_MARK + joined), numbers=[joined])
 
         if not numbers and short:
             numbers = [n for n in short if expected_digits(_digits(n))]
