@@ -345,12 +345,25 @@ def _groups(tokens: list[tuple[int, str]]) -> list[str]:
 
 
 def _formatted(groups: list[str]) -> str:
-    """Leading single digits are joined into the first three: ['5','9','9','96'] -> '599 96'."""
+    """Leading single digits are joined into the first three: ['5','9','9','96'] -> '599 96'.
+    A whole phone number said in parts always starts with its 3-digit code: '59', '9', '32' -> '599 32'
+    (the rest keeps the caller's groups)."""
     head, i = "", 0
     while i < len(groups) and len(groups[i]) == 1 and len(head) < 3:
         head += groups[i]
         i += 1
-    return " ".join(([head] if head else []) + groups[i:])
+    out = ([head] if head else []) + groups[i:]
+    digits = "".join(out)
+    if len(out) < 2 or len(digits) != expected_digits(digits) or digits.startswith("995"):  # whole, said in parts
+        return " ".join(out)
+    if len(out[0]) != 3:  # cut where the caller paused, but after the first 3 digits
+        cuts, pos = [], 0
+        for g in out[:-1]:
+            pos += len(g)
+            cuts.append(pos)
+        cuts = [3] + [c for c in cuts if c > 3]
+        out = [digits[a:b] for a, b in zip([0] + cuts, cuts + [len(digits)])]
+    return " ".join(out)
 
 
 def expected_digits(digits: str) -> int | None:

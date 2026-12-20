@@ -231,7 +231,11 @@ ELEVEN_MODEL = env("ELEVENLABS_TTS_MODEL", "eleven_v4_turbo")  # fast (about 150
 TTS_VOICE = env("AZURE_TTS_VOICE", "ka-GE-EkaNeural")  # backup voice; or ka-GE-GiorgiNeural (male)
 STT_LANGUAGE = env("STT_LANGUAGE", "ka")
 STT_NUMERALS = env("STT_NUMERALS", "0") in ("1", "true", "yes")  # experiment: Deepgram writes numbers as digits
-ENDPOINT_DELAY_S = float(env("ENDPOINT_DELAY_S", "0.8"))  # pause that ends the caller's turn
+ENDPOINT_DELAY_S = float(env("ENDPOINT_DELAY_S", "1.0"))  # pause that ends the caller's turn (0.8 cut callers off)
+# The AI stops talking only for real speech: at least this long and this many words. A phone's own speaker
+# (the AI's voice coming back into the microphone) or a short noise used to cut the AI off mid-sentence.
+INTERRUPT_MIN_S = float(env("INTERRUPT_MIN_S", "0.8"))
+INTERRUPT_MIN_WORDS = int(env("INTERRUPT_MIN_WORDS", "2"))
 NUMBER_DELAY_S = float(env("NUMBER_DELAY_S", "1.6"))  # ... while the caller is dictating a phone number
 NUMBER_WAIT_S = float(env("NUMBER_WAIT_S", "2.5"))  # quiet this long in the middle of a number: the AI answers
 RECORD_CALLS = env("RECORD_CALLS", "1") not in ("0", "false", "no")  # record both sides of every call
@@ -968,6 +972,7 @@ async def entrypoint(ctx: JobContext) -> None:
         tts_text_transforms=["filter_markdown", "filter_emoji", drop_tags, speak_numbers_georgian],
         turn_handling={
             "endpointing": {"min_delay": ENDPOINT_DELAY_S},
+            "interruption": {"min_duration": INTERRUPT_MIN_S, "min_words": INTERRUPT_MIN_WORDS},
             "preemptive_generation": {"enabled": False},
         },
     )

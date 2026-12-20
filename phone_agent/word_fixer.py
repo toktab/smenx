@@ -74,12 +74,20 @@ def normalize(s: str) -> str:
     return " ".join(re.findall(r"[ა-ჰ]+|[a-z]+|\d+", s))
 
 
+def _foreign(s: str) -> int:
+    """Letters that are neither Georgian nor Latin (Hebrew, Cyrillic, ...)."""
+    return sum(1 for ch in s if ch.isalpha() and not ("\u10a0" <= ch <= "\u10ff" or "\u1c90" <= ch <= "\u1cbf"
+                                                       or "\u2d00" <= ch <= "\u2d2f" or ch.isascii()))
+
+
 def bad_fix(heard: str, fixed: str) -> str | None:
     """Why a fix must not be used (None: it may be used)."""
     if normalize(heard) == normalize(fixed):
         return "only capitals or punctuation"
     if len(_LATIN.findall(fixed)) > len(_LATIN.findall(heard)):
         return "adds Latin letters"  # 'დიდი' -> 'დიდიi'
+    if _foreign(fixed) > _foreign(heard):
+        return "adds letters of another alphabet"  # 'უბრალოდ' -> 'פשוטად' (20 Dec web test)
     for w in re.findall(r"\S+", fixed):
         core = w.strip(".,!?;:…\"'()-")
         if _GEO.search(core) and _LATIN.search(core):

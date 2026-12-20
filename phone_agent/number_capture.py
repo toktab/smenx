@@ -19,7 +19,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from georgian_numbers import PHONE_MARK, expected_digits, phone_note, read_spoken_numbers, spoken_groups
+from georgian_numbers import PHONE_MARK, _formatted, expected_digits, phone_note, read_spoken_numbers, spoken_groups
 
 _ASKS_NUMBER = re.compile(r"ნომ[ეე]რ|ტელეფონ")
 _ENDS_IN_NUMBER = re.compile(r"(?:\d|[ა-ჰ]+)[\s.,!?…-]*$")
@@ -72,10 +72,10 @@ def merge_fix(previous: str, fragment_groups: list[str], said: str) -> str | Non
         return None
     # a group swap: "37, არა 31" / "არა 31, 37" / "31 კი არა, 37" -> the wrong group and the right one
     if len(frag) == 2 and len(frag[0]) == len(frag[1]) and frag[0] != frag[1]:
-        wrong = _wrong_group(said, frag)
-        if wrong is None:  # no "არა" to tell: the one we had is the wrong one
-            have = [g for g in frag if g in prev]
-            wrong = have[0] if len(have) == 1 else None
+        # the one we read back is the wrong one ("32 არა, 38" and "38, არა 32" alike, 20 Dec web test);
+        # where "არა" stands decides only when both or neither are in the number
+        have = [g for g in frag if g in prev]
+        wrong = have[0] if len(have) == 1 else _wrong_group(said, frag)
         if wrong is not None and prev.count(wrong) == 1:
             new = frag[1] if wrong == frag[0] else frag[0]
             return " ".join(new if g == wrong else g for g in prev)
@@ -171,6 +171,7 @@ class NumberCapture:
 
     # ---- deciding what to say -------------------------------------------------------------
     def _read_back(self, number: str, said: str) -> Turn:
+        number = _formatted(number.split())  # pieces joined from several turns: '599 38 0 8 22' -> '599 38 08 22'
         self.pending, self.partial = number, ""
         self.tries += 1
         return Turn(hold=False, said=said, say=CONFIRM.format(n=PHONE_MARK + number), numbers=[number])

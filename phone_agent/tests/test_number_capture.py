@@ -183,6 +183,12 @@ def test_call_20_dec_fillers_and_lone_zero():
     nc.ai_said(t.say)
     t = nc.turn("რვა ოცდაორი")
     assert t.numbers == ["599 38 0 8 22"] and "სწორად გავიგე" in t.say
+    # 20 Dec, second call: "59, 9, 32" is read back as 599 32, and "32 არა, 38" fixes the 32
+    from number_capture import merge_fix
+    from georgian_numbers import spoken_groups
+    assert read_spoken_numbers("59, 9, 32, 08 22.")[1] == ["599 32 08 22"]
+    for fix in ("Ოცდათორმეტი არა, ოცდათვრამეტი.", "ოცდათვრამეტი, არა ოცდათორმეტი"):
+        assert merge_fix("599 32 08 22", spoken_groups(fix), fix) == "599 38 08 22", fix
     nc = NumberCapture(max_holds=0)
     nc.ai_said("ტელეფონის ნომერი?")
     nc.ai_said(nc.turn("ხუთი ცხრა ცხრა, ოცდათვრამეტი.").say)
