@@ -4,6 +4,8 @@ Model ids are "<provider>:<model>", e.g. "groq:llama-3.3-70b-versatile". An id w
 prefix is a Gemini model (older saved settings)."""
 from __future__ import annotations
 
+import base64
+
 import json
 import logging
 import re
@@ -113,10 +115,14 @@ def _gemini_check_model(model_id: str) -> dict:
 # ------------------------------------------------------------------ generation
 
 
-def _gemini_generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2) -> dict:
+def _gemini_generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2,
+                          audio: tuple[bytes, str] | None = None) -> dict:
+    parts: list[dict] = [{"text": prompt}]
+    if audio is not None:  # (bytes, mime type): Gemini listens to it
+        parts.insert(0, {"inline_data": {"mime_type": audio[1], "data": base64.b64encode(audio[0]).decode("ascii")}})
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": temperature, "responseMimeType": "application/json", "responseSchema": schema},
     }
     last: AIError | None = None
@@ -484,6 +490,13 @@ def generate_json(model_id: str, system: str, prompt: str, schema: dict, tempera
     return _oa_generate_json(p, _bare(model_id), system, prompt, schema, temperature)
 
 
+def gemini_listen_json(model_id: str, system: str, prompt: str, schema: dict, audio: bytes, mime: str = "audio/wav") -> dict:
+    """Gemini hears a short audio clip and answers as JSON (Gemini models only)."""
+    if provider_of(model_id) != "gemini":
+        raise AIError("not_gemini", "Only Gemini models can listen to audio", 400)
+    return _gemini_generate_json(_bare(model_id), system, prompt, schema, 0.0, audio=(audio, mime))
+
+
 # ------------------------------------------------------------------ AI answerer
 
 ANSWER_SYSTEM = """You are the voice/chat assistant of a business and you answer its clients.
@@ -533,10 +546,10 @@ CALL_NOTE_SYSTEM = """You read the transcript of a phone call between a business
 Write a short, accurate call note for the business owner. Use only what was said in the call; never invent
 names, numbers, dates or prices. If something was not said, leave that field empty.
 Write the note text in {lang_name}. Keep phone numbers, names and times exactly as the client said them.
-"callback_number": the number the client CONFIRMED (they said yes after the assistant read it back), written ONLY
-with digits (for example 599313710), never with words, even when the client said it in words.
-If a number was read back several times, use the last one the client confirmed, not the earlier wrong ones.
-If no number was confirmed, give the last one heard followed by " (not confirmed)" and set follow_up to true.
+"callback_number": the client's phone number, written ONLY with digits (for example 599313710), never with words,
+even when the client said it in words. The assistant usually does not read it back (it is checked from the
+recording later). If it was read back and the client corrected it, use the corrected one, not the earlier wrong ones.
+If the number heard is incomplete or clearly wrong, give what was heard followed by " (unclear)".
 "wanted_time" is the day/time the client asked for (appointment or callback), as said.
 "sentiment" is one of: positive, neutral, negative, angry.
 "category" is one of: question, appointment, callback, message, complaint, other.

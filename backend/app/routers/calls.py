@@ -24,7 +24,7 @@ from ..db import SessionLocal, get_db
 from ..errors import ApiError
 from ..models import AppSetting, CallNote
 from ..services import ai_llm as ai
-from ..services import call_rescribe
+from ..services import call_rescribe, call_verify
 from ..services.call_moments import number_digits
 
 router = APIRouter(tags=["calls"])
@@ -235,8 +235,79 @@ async def _refine_and_summarize(cid: int) -> None:
             except Exception as e:  # noqa: BLE001
                 log.warning("call %s: recording not re-transcribed (%s); the live text is used", cid, getattr(e, "message", e))
         await _summarize(cid)
+        await _verify(cid)
     finally:
         _refining.discard(cid)
+
+
+_verifying: set[int] = set()
+
+
+def _save_verify(cid: int, result: dict) -> None:
+    with SessionLocal() as db:
+        c = db.get(CallNote, cid)
+        if c is not None and isinstance(c.note, dict):
+            c.note = {**c.note, "verify": dict(result)}
+            db.commit()
+
+
+async def _verify(cid: int) -> None:
+    """Listens 3 times to each moment the caller said their name, number, reason and time (call_verify.py).
+    Never raises; progress and results go to note["verify"]."""
+    s = get_settings()
+    if not s.call_verify or cid in _verifying:
+        return
+    _verifying.add(cid)
+    try:
+        def load():
+            with SessionLocal() as db:
+                c = db.get(CallNote, cid)
+                if c is None or c.status != "done" or not isinstance(c.note, dict) or c.note.get("empty"):
+                    return None
+                f = _audio_file(c)
+                if f is None or not f.exists():
+                    return None
+                return dict(c.note), list(c.transcript or []), list(c.numbers or []), f
+
+        data = await asyncio.to_thread(load)
+        if data is None:
+            return
+        note, turns, numbers, audio = data
+        todo = call_verify.fields_to_check(note, numbers)
+        if not todo:
+            return
+        result: dict = {"status": "running", "done": 0, "total": len(todo), "fields": {}}
+        await asyncio.to_thread(_save_verify, cid, result)
+        try:
+            models = await asyncio.to_thread(ai.list_models)
+            listeners = call_verify.listen_models(models)
+            first = ai.default_model(models)
+            judges = list(dict.fromkeys([*([first] if first else []), *listeners]))  # busy: the next one judges
+        except Exception as e:  # noqa: BLE001
+            listeners, judges = [], []
+            log.warning("call %s: no AI models for the check (%s)", cid, getattr(e, "message", e))
+        for field, (value, times) in todo.items():
+            spans = call_verify.clip_spans(turns, times)
+            try:
+                if not spans:
+                    raise RuntimeError("no moment in the recording")
+                wav = await asyncio.to_thread(call_verify.cut_clip, audio, spans)
+                r = await asyncio.to_thread(call_verify.verify_field, field, value, wav, listeners, judges)
+                r.update(start=spans[0][0], end=spans[-1][1], spans=spans)
+            except Exception as e:  # noqa: BLE001
+                log.warning("call %s: %s not checked (%s)", cid, field, e)
+                r = {"value": value, "error": str(e)[:200]}
+            result["fields"][field] = r
+            result["done"] += 1
+            await asyncio.to_thread(_save_verify, cid, result)
+        result["status"] = "done"
+        await asyncio.to_thread(_save_verify, cid, result)
+        log.info("call %s checked by ear: %s", cid,
+                 ", ".join(f"{k} {v.get('percent')}%" for k, v in result["fields"].items()))
+    except Exception:  # noqa: BLE001
+        log.exception("call %s: check by ear failed", cid)
+    finally:
+        _verifying.discard(cid)
 
 
 def _apply(c: CallNote, body: CallIn) -> None:
@@ -435,12 +506,20 @@ class SummarizeIn(BaseModel):
     model: str | None = Field(default=None, max_length=100)
 
 
+@router.post("/calls/{cid}/verify")
+async def verify_again(cid: int, background: BackgroundTasks):
+    """Listen again to the name / number / reason / time moments (runs in the background)."""
+    background.add_task(_verify, cid)
+    return {"ok": True}
+
+
 @router.post("/calls/{cid}/summarize")
 async def resummarize(cid: int, body: SummarizeIn):
     with SessionLocal() as db:
         if db.get(CallNote, cid) is None:
             raise ApiError(404, "not_found", "Call not found")
     await _summarize(cid, body.model)
+    await _verify(cid)
     with SessionLocal() as db:
         return {"call": _out(db.get(CallNote, cid))}
 

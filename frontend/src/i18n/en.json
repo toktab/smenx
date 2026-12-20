@@ -355,5 +355,16 @@
   "test.allowMic": "Allow the microphone when asked",
   "test.needHttps": "This browser blocks the microphone here. On a phone the page must be opened over https: start SmenX with \"Start SmenX for phone.bat\" and open the https address it shows.",
   "test.micBlocked": "The microphone is blocked. Allow it for this site in the browser settings and press Start again.",
-  "test.noAgent": "The agent did not pick up. Is the \"SmenX - phone agent\" window open? If not, start phone_agent\\start-agent.bat (or Start SmenX again) and look in that window for an error."
+  "test.noAgent": "The agent did not pick up. Is the \"SmenX - phone agent\" window open? If not, start phone_agent\\start-agent.bat (or Start SmenX again) and look in that window for an error.",
+
+  "calls.ear.checking": "listening again…",
+  "calls.ear.notChecked": "not checked",
+  "calls.ear.hint": "Listened to again after the call: {agree} of {listens} listens heard the same. Click for details.",
+  "calls.ear.title": "Listened to again: {agree} of {listens} heard the same",
+  "calls.ear.failed": "did not work",
+  "calls.ear.nothing": "heard nothing",
+  "calls.ear.maybe": "Maybe:",
+  "calls.ear.again": "Check by ear",
+  "calls.ear.againHint": "Listen again (three times) to where the caller said the name, number, reason and time",
+  "calls.ear.progress": "Checking {done}/{total}…"
 }

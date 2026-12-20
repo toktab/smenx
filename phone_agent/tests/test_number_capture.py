@@ -1,12 +1,14 @@
 """A number said in pieces, read back short, confirmed or fixed.
 Run from the phone_agent folder: venv/Scripts/python.exe tests/test_number_capture.py"""
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from georgian_numbers import PHONE_MARK, georgian_numbers, speak_numbers_georgian  # noqa: E402
+os.environ["NUMBER_READBACK"] = "1"  # most checks here are for the read-back mode (NUMBER_READBACK=1)
 from number_capture import NumberCapture, merge_fix, reply_kind  # noqa: E402
 
 
@@ -193,6 +195,30 @@ def test_call_20_dec_fillers_and_lone_zero():
     nc.ai_said("ტელეფონის ნომერი?")
     nc.ai_said(nc.turn("ხუთი ცხრა ცხრა, ოცდათვრამეტი.").say)
     assert nc.turn("ბოდიში ხვალ რომელ საათზე?").for_ai  # a question still goes to the AI
+
+
+
+def test_no_readback_default():
+    """Default (NUMBER_READBACK=0): the number is never said back; it is noted and the AI goes on."""
+    nc = NumberCapture(readback=False)
+    nc.ai_said("რა ნომერზე დაგიკავშირდეთ?")
+    t = nc.turn("ხუთი ცხრა ცხრა, ოცდათვრამეტი, ნული რვა, ოცდაორი")
+    assert not t.say and "Do NOT say the number back" in t.for_ai and t.numbers == ["599 38 0 8 22"]
+    assert not nc.pending and not nc.number_talk
+    # half a number: held while the caller goes on, then noted as it is when they stop, never asked again
+    nc = NumberCapture(readback=False)
+    nc.ai_said("რა ნომერზე დაგიკავშირდეთ?")
+    assert nc.turn("ხუთი ცხრა ცხრა, ოცდათვრამეტი").hold
+    t = nc.silence()
+    assert not t.say and t.numbers == ["599 38"] and "Do NOT" in t.for_ai
+    # not understood at all: no "ვერ გავიგე", the AI goes on
+    nc = NumberCapture(readback=False)
+    nc.ai_said("რა ნომერზე დაგიკავშირდეთ?")
+    t = nc.turn("ხუთი ცხრა ცხრა სამი ერთი რვა ნული რვა ორი ორი ხუთი")
+    assert not t.say and t.for_ai
+    # a line without a number goes to the AI as said
+    t = NumberCapture(readback=False).turn("ორშაბათს მოვალ")
+    assert t.for_ai == "ორშაბათს მოვალ" and not t.numbers
 
 
 if __name__ == "__main__":

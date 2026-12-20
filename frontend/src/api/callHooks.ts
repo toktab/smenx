@@ -18,6 +18,37 @@ export interface CallNoteBody {
   empty?: boolean;
   /** Seconds in the recording where the caller said each thing (one per time they said it). */
   moments?: Partial<Record<"name" | "number" | "wants" | "time", number[]>>;
+  /** After the call each field is listened to again, three times (backend/app/services/call_verify.py). */
+  verify?: CallVerify;
+}
+
+export type VerifyFieldKey = "name" | "number" | "wants" | "time";
+
+export interface VerifyListen {
+  by: string; // "Scribe" or the Gemini model that listened
+  heard?: string; // its words
+  value?: string; // the value it heard
+  agrees?: boolean; // the same as the call note's value
+  error?: string; // this listen did not work
+}
+
+export interface VerifyField {
+  value: string; // the call note's value that was checked
+  percent?: number | null; // listens that agree / listens that worked
+  agree?: number;
+  listens?: number;
+  suggestion?: string; // two or more listens heard this instead
+  heard?: VerifyListen[];
+  start?: number;
+  end?: number;
+  error?: string;
+}
+
+export interface CallVerify {
+  status: "running" | "done";
+  done: number;
+  total: number;
+  fields: Partial<Record<VerifyFieldKey, VerifyField>>;
 }
 
 export interface CallTurn {
@@ -88,7 +119,17 @@ export function useCall(id: number | null) {
     queryKey: ["call", id],
     queryFn: () => api<{ call: Call }>(`/calls/${id}`),
     enabled: id != null,
-    refetchInterval: (q) => (q.state.data?.call.status === "pending" || q.state.data?.call.status === "live" ? 3000 : false),
+    refetchInterval: (q) => {
+      const call = q.state.data?.call;
+      if (call?.status === "pending" || call?.status === "live") return 3000;
+      if (call?.note?.verify?.status === "running") return 2000; // checking by ear: show each field as it is done
+      // a call that just got its note: the check by ear starts a moment later
+      if (call?.status === "done" && call.has_audio && !call.note?.verify && !call.note?.empty && call.updated_at) {
+        const age = Date.now() - new Date(call.updated_at).getTime(); // the server's local time, like the browser's
+        if (age > -60_000 && age < 120_000) return 3000;
+      }
+      return false;
+    },
   });
 }
 
@@ -110,4 +151,5 @@ export const useCheckNumber = () =>
   useCallMutation(({ id, key, verified }: { id: number; key: string; verified: string | null }) =>
     api(`/calls/${id}/numbers/${encodeURIComponent(key)}`, { method: "PATCH", json: { verified } }),
   );
+export const useVerifyCall = () => useCallMutation((id: number) => api(`/calls/${id}/verify`, { method: "POST" }));
 export const useDeleteCall = () => useCallMutation((id: number) => api(`/calls/${id}`, { method: "DELETE" }));

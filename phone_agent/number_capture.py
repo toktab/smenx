@@ -1,4 +1,8 @@
-"""Collects a phone number the caller dictates, reads it back and waits for a yes.
+"""Collects a phone number the caller dictates (and, only with NUMBER_READBACK=1, reads it back and waits for a yes).
+
+Default (NUMBER_READBACK=0): the number is never said back to the caller. Once it is complete, or the caller stops,
+it is noted as heard and the AI goes on with the next question; after the call SmenX listens to that moment of the
+recording again (three times) and shows on the website how sure it is (backend/app/services/call_verify.py).
 
 People say a number in pieces: "ხუთი ხუთი ხუთი ... (pause) ... ოცდაჩვიდმეტი ათი". The voice pipeline ends the
 caller's turn at each pause, so the AI used to answer half a number. NumberCapture holds such a turn back
@@ -126,7 +130,13 @@ def _non_number_words(text: str) -> int:
 
 
 class NumberCapture:
-    def __init__(self, max_holds: int = 3, max_tries: int = MAX_TRIES) -> None:
+    def __init__(self, max_holds: int = 3, max_tries: int | None = None, readback: bool | None = None) -> None:
+        # read here, not at import: agent.py loads .env after importing this module
+        if max_tries is None:
+            max_tries = int(os.environ.get("NUMBER_MAX_TRIES", "3") or 3)
+        if readback is None:
+            readback = os.environ.get("NUMBER_READBACK", "0").strip().lower() in ("1", "true", "yes")
+        self.readback = readback  # False: never say the number back, note it and go on
         self.held = ""  # caller's words not answered yet
         self.holds = 0
         self.max_holds = max_holds
@@ -200,6 +210,10 @@ class NumberCapture:
                 clean = c2
         full = [n for n in numbers if len(_digits(n)) == expected_digits(_digits(n))]
 
+        # 0. no read-back: whatever number we got is noted as heard, and the AI goes on (checked after the call)
+        if not self.readback and (full or numbers or short):
+            return self._noted(clean, said, (full or numbers or short)[-1])
+
         # 1. we read a number back and wait for "is it right?"
         if self.pending and not full:
             groups = spoken_groups(said)
@@ -266,6 +280,14 @@ class NumberCapture:
             return Turn(hold=False, said=said, say=ASK_REST.format(n=PHONE_MARK + number), numbers=[number])
         self.partial = ""
         return Turn(hold=False, said=said, say=ASK_AGAIN, numbers=[number])  # too many digits: heard wrong
+
+    def _noted(self, clean: str, said: str, number: str) -> Turn:
+        number = _formatted(number.split())
+        self.unconfirmed, self.pending, self.partial, self.tries, self.number_talk = number, "", "", 0, False
+        note = ("[System note, not said by the caller: the caller gave their phone number. It is saved and will be "
+                "checked from the recording after the call. Do NOT say the number back, do not ask to confirm or "
+                "repeat it. In a few words go on with the next question.]")
+        return Turn(hold=False, for_ai=f"{clean} {note}".strip(), said=said, numbers=[number])
 
     def _confirm(self, clean: str, said: str) -> Turn:
         n, self.confirmed = self.pending, self.pending

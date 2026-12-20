@@ -355,5 +355,16 @@
   "test.allowMic": "დაუშვით მიკროფონი, როცა გკითხავთ",
   "test.needHttps": "ბრაუზერი აქ მიკროფონს ბლოკავს. ტელეფონზე გვერდი https-ით უნდა გაიხსნას: ჩართეთ SmenX ფაილით \"Start SmenX for phone.bat\" და გახსენით მის მიერ ნაჩვენები https მისამართი.",
   "test.micBlocked": "მიკროფონი დაბლოკილია. დაუშვით ის ამ საიტისთვის ბრაუზერის პარამეტრებში და ისევ დააჭირეთ დაწყებას.",
-  "test.noAgent": "აგენტმა არ უპასუხა. ღიაა ფანჯარა \"SmenX - phone agent\"? თუ არა, ჩართეთ phone_agent\\start-agent.bat (ან ხელახლა Start SmenX) და ნახეთ ამ ფანჯარაში შეცდომა."
+  "test.noAgent": "აგენტმა არ უპასუხა. ღიაა ფანჯარა \"SmenX - phone agent\"? თუ არა, ჩართეთ phone_agent\\start-agent.bat (ან ხელახლა Start SmenX) და ნახეთ ამ ფანჯარაში შეცდომა.",
+
+  "calls.ear.checking": "ისმენს ხელახლა…",
+  "calls.ear.notChecked": "არ შემოწმდა",
+  "calls.ear.hint": "ზარის შემდეგ ხელახლა მოისმინა: {listens}-დან {agree}-მა იგივე გაიგო. დააჭირეთ დეტალებისთვის.",
+  "calls.ear.title": "ხელახლა მოსმენა: {listens}-დან {agree}-მა იგივე გაიგო",
+  "calls.ear.failed": "ვერ მოხერხდა",
+  "calls.ear.nothing": "ვერაფერი გაიგო",
+  "calls.ear.maybe": "შესაძლოა:",
+  "calls.ear.again": "ყურით შემოწმება",
+  "calls.ear.againHint": "ხელახლა (სამჯერ) მოისმენს, სად თქვა აბონენტმა სახელი, ნომერი, მიზეზი და დრო",
+  "calls.ear.progress": "მოწმდება {done}/{total}…"
 }

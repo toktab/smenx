@@ -288,13 +288,8 @@ Georgian clock talk: "ოთხის ნახევარზე" = 3:30 (half 
 "დილის ათზე" = 10:00, "საღამოს შვიდზე" = 19:00. If AM/PM is unclear for a business hour, pick the one the business is open.
 
 PHONE NUMBERS (these rules replace anything about phone numbers in the business info below):
-- The system reads a dictated number back to the caller by itself and waits for their yes. You do not need to.
-- When you do write a phone number, write it in DIGITS, in the groups the caller used, for example 599 96 10 96
-  (or 599 333 333). Never in words. The voice says the first three digits one by one, then the groups.
+{number_rules}
 - A caller's line can end with a [System note ...]: it comes from the system, not from the caller. Follow it.
-- If you must ask about a number, keep it to a few words, for example "599 96 10 96, სწორად გავიგე?"
-  or "ბოდიში, სად შევცდი?". Never ask the caller to say it digit by digit.
-- Once the caller has confirmed a number, never repeat it or ask for it again (only in the final summary).
 
 What you can do:
 1. Answer questions using ONLY the business info below. Never invent prices, services, hours or addresses.
@@ -304,7 +299,7 @@ What you can do:
    Say the staff will confirm by calling back.
 3. Messages / callback: nobody can answer right now; ask, one per turn, the name, the reason, a good time to call
    and the phone number. Promise a call back as soon as possible.
-4. Before ending, repeat in one sentence what you will pass on (name, request, time, number), then say goodbye
+4. Before ending, repeat in one sentence what you will pass on ({summary_items}), then say goodbye
    with the closing line and call the end_call tool.
 The caller's number from the phone network is: {caller}. If it is known, ask "ამ ნომერზე დაგიკავშირდეთ?"
 instead of asking them to dictate it.
@@ -313,6 +308,19 @@ Closing line: {closing}
 
 BUSINESS INFO:
 {business}"""
+
+
+# Default: the number is never said back (it is checked from the recording after the call, on the website).
+NUMBER_READBACK = env("NUMBER_READBACK", "0") in ("1", "true", "yes")
+NUMBER_RULES_QUIET = """- Never say the caller's phone number back to them, not even in the final summary. Never ask them to confirm,
+  repeat or spell it. The system saves it and checks it from the recording after the call. After they give it,
+  go straight on with the next question."""
+NUMBER_RULES_READBACK = """- The system reads a dictated number back to the caller by itself and waits for their yes. You do not need to.
+- When you do write a phone number, write it in DIGITS, in the groups the caller used, for example 599 96 10 96
+  (or 599 333 333). Never in words. The voice says the first three digits one by one, then the groups.
+- If you must ask about a number, keep it to a few words, for example "599 96 10 96, სწორად გავიგე?"
+  or "ბოდიში, სად შევცდი?". Never ask the caller to say it digit by digit.
+- Once the caller has confirmed a number, never repeat it or ask for it again (only in the final summary)."""
 
 
 async def fetch_profile() -> dict:
@@ -648,7 +656,7 @@ class PhoneAgent(Agent):
         self.call_log = call_log
         self.ready = ready  # fixed lines as audio made once
         self._ready_line: str | None = None  # the fixed line llm_node just gave, to play from ready audio
-        self.numbers = NumberCapture()
+        self.numbers = NumberCapture(readback=NUMBER_READBACK)
         self._wait: asyncio.Task | None = None
         self._say_next: str | None = None  # a fixed short line (number read-back) said instead of asking the AI
 
@@ -1002,7 +1010,11 @@ async def entrypoint(ctx: JobContext) -> None:
     agent = PhoneAgent(
         call_log,
         ready,
-        instructions=INSTRUCTIONS.format(caller=caller_number or "unknown", closing=closing, business=business),
+        instructions=INSTRUCTIONS.format(
+            caller=caller_number or "unknown", closing=closing, business=business,
+            number_rules=NUMBER_RULES_READBACK if NUMBER_READBACK else NUMBER_RULES_QUIET,
+            summary_items="name, request, time, number" if NUMBER_READBACK else "name, request, day and time; not the number",
+        ),
         tools=[EndCallTool(end_instructions=f"Say exactly this closing line in Georgian: {closing}", ignore_on_enter=True)],
     )
     await session.start(agent=agent, room=ctx.room, record=False)  # record=False: nothing is uploaded to LiveKit
