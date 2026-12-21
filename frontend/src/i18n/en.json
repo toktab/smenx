@@ -376,5 +376,21 @@
   "calls.ear.typeRight": "Type what the caller said",
   "calls.ear.was": "was",
   "calls.ear.undo": "Undo",
-  "calls.ear.correctedFrom": "Heard again; the live line had"
+  "calls.ear.correctedFrom": "Heard again; the live line had",
+
+  "noise.title": "Noise filter",
+  "noise.mode.off": "Off",
+  "noise.mode.auto": "Auto",
+  "noise.mode.on": "On",
+  "noise.hint.off": "Raw audio: the AI hears everything, also wind and street noise. Use it only to compare.",
+  "noise.hint.auto": "The agent measures the background noise during the call and turns the filter on by itself when it is loud (wind, street, fan), and off when it is quiet, so a clean voice is left as it is.",
+  "noise.hint.on": "The caller's audio is always cleaned before speech recognition hears it, so wind and background noise are not turned into words.",
+  "noise.krisp": "Krisp for phone and website calls (like Discord)",
+  "noise.krispHint": "Used when the filter is On. LiveKit Cloud's stronger noise cancellation, included in LiveKit Cloud. Console tests use the normal filter.",
+  "noise.nextCall": "Saved right away. The agent uses it from the next call.",
+  "noise.live.on": "filter on",
+  "noise.live.off": "filter off",
+  "noise.live.krisp": "Krisp",
+  "noise.live.bg": "background {db} dB",
+  "noise.live.title": "Noise filter mode {mode}. Background noise level, measured by the agent."
 }

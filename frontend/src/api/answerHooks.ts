@@ -90,3 +90,24 @@ export function clearTtsCache() {
   ttsCache.forEach((u) => URL.revokeObjectURL(u));
   ttsCache.clear();
 }
+
+/** Noise filter for the phone agent's incoming audio (wind, street, fan). Read by the agent at the start of each call. */
+export type NoiseMode = "off" | "on" | "auto";
+export interface NoiseSetting {
+  mode: NoiseMode;
+  krisp: boolean;
+}
+
+export function useNoiseSetting() {
+  return useQuery({ queryKey: ["answerer-noise"], queryFn: () => api<NoiseSetting>("/answerer/noise") });
+}
+
+export function useSaveNoiseSetting() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (n: NoiseSetting) => api<NoiseSetting>("/answerer/noise", { method: "PUT", json: n }),
+    onMutate: (n) => qc.setQueryData(["answerer-noise"], n),
+    onSuccess: (n) => qc.setQueryData(["answerer-noise"], n),
+    onError: () => qc.invalidateQueries({ queryKey: ["answerer-noise"] }),
+  });
+}

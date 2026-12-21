@@ -29,6 +29,7 @@ from livekit.agents import llm as lk_llm
 from livekit.agents import stt as lk_stt
 from livekit.agents import tts as lk_tts
 from livekit.agents.beta.tools import EndCallTool
+from livekit.agents.voice import room_io
 from livekit.agents.voice.recorder_io import RecorderIO
 import livekit.agents.voice.recorder_io.recorder_io as _recorder_mod
 from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
@@ -36,6 +37,8 @@ from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
 from georgian_numbers import read_spoken_numbers, speak_numbers_georgian
 from live_feed import LiveFeed, is_web_test
 from number_capture import ASK_AGAIN, ASK_WHOLE, WHERE_WRONG, NumberCapture
+from noise_filter import MODES as NOISE_MODES
+from noise_filter import NoiseFilterInput, clean_setting, krisp_options
 from number_moments import NumberMoments
 from ready_audio import ReadyAudio, play
 from relevance_checker import RelevanceChecker, Verdict
@@ -256,6 +259,12 @@ CHECK_MIN_CONFIDENCE = float(env("CHECK_MIN_CONFIDENCE", "0.75"))  # drop a line
 STT_KEYTERMS_AUTO = env("STT_KEYTERMS_AUTO", "1") not in ("0", "false", "no")
 STT_KEYTERMS = [t.strip() for t in env("STT_KEYTERMS").split(",") if t.strip()]  # your own extra words
 # the greeting and the fixed number lines are said from audio made once (ready_audio.py). 0 = always the voice service
+# Noise filter (wind, street, fan): set on the website, Settings, Phone answerer. NOISE_FILTER here overrides it
+# (off | on | auto). Auto turns the filter on when the background is louder than NOISE_AUTO_ON_DB and off
+# when it is quieter than NOISE_AUTO_OFF_DB (dBFS; the Test page's console shows the measured level).
+NOISE_FILTER = env("NOISE_FILTER").lower()
+NOISE_AUTO_ON_DB = float(env("NOISE_AUTO_ON_DB", "-52"))
+NOISE_AUTO_OFF_DB = float(env("NOISE_AUTO_OFF_DB", "-58"))
 READY_AUDIO = env("READY_AUDIO", "1") not in ("0", "false", "no")
 READY_AUDIO_DIR = HERE / "ready_audio"
 
@@ -333,6 +342,21 @@ async def fetch_profile() -> dict:
     except Exception as e:  # noqa: BLE001
         log.warning("Could not load the business profile from SmenX (%s). Is SmenX running?", e)
         return {}
+
+
+async def fetch_noise_setting() -> dict:
+    """Noise filter mode from SmenX (off | on | auto, and whether to use Krisp). Default auto if SmenX is down."""
+    raw: dict = {}
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            r = await c.get(f"{SMENX_URL}/api/answerer/noise")
+            r.raise_for_status()
+            raw = r.json()
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not load the noise filter setting from SmenX (%s)", e)
+    if NOISE_FILTER in NOISE_MODES:
+        raw = {**raw, "mode": NOISE_FILTER}
+    return clean_setting(raw)
 
 
 UNSENT = HERE / "unsent_calls"  # calls not (fully) in SmenX yet: sent automatically later
@@ -454,6 +478,7 @@ class CallLog:
         self.numbers = NumberMoments()  # where in the recording the caller said a phone number
         self.timing = TimingLog(self.key, LOG_DIR / "timings.csv")  # how long each reply took
         self.ready_audio_said = False  # the AI line now being added was played from ready audio
+        self.noise_filter = None  # NoiseFilterInput, for the log at the end
         self.feed = LiveFeed()  # live lines for the website's Test page (sends nothing unless it is a web test)
         self._lock = asyncio.Lock()
         self._sent_ok = True
@@ -1010,6 +1035,11 @@ async def entrypoint(ctx: JobContext) -> None:
             call_log.checker = RelevanceChecker(providers, wait_s=CHECK_WAIT_S, min_confidence=CHECK_MIN_CONFIDENCE)
             log.info("Noise check with: %s", " -> ".join(p[2] for p in providers))
 
+    noise = await fetch_noise_setting()
+    # Krisp (LiveKit Cloud) cleans phone and website calls when the filter is On; console mode has no LiveKit room
+    krisp = krisp_options() if noise["mode"] == "on" and noise["krisp"] and not is_console else None
+    log.info("Noise filter: %s%s", noise["mode"], " with Krisp" if krisp else "")
+
     tts, main_voice, voice_key = build_tts(profile)
     ready = ReadyAudio(READY_AUDIO_DIR, voice_key) if READY_AUDIO else None
     session = AgentSession(
@@ -1033,6 +1063,8 @@ async def entrypoint(ctx: JobContext) -> None:
     recorder: RecorderIO | None = None
 
     async def on_shutdown() -> None:
+        if call_log.noise_filter is not None:
+            log.info("Noise filter: %s", call_log.noise_filter.summary())
         if recorder is not None:
             try:
                 await recorder.aclose()  # finishes the recording file
@@ -1058,7 +1090,25 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
         tools=[EndCallTool(end_instructions=f"Say exactly this closing line in Georgian: {closing}", ignore_on_enter=True)],
     )
-    await session.start(agent=agent, room=ctx.room, record=False)  # record=False: nothing is uploaded to LiveKit
+    room_options = room_io.RoomOptions(
+        audio_input=room_io.AudioInputOptions(noise_cancellation=krisp, auto_gain_control=True)
+    ) if krisp else None
+    await session.start(agent=agent, room=ctx.room, record=False,  # record=False: nothing is uploaded to LiveKit
+                        **({"room_options": room_options} if room_options else {}))
+
+    # Noise filter: before VAD and speech recognition, and before the recorder, so the recording is what the
+    # AI heard. Auto mode switches it on and off by the measured background noise.
+    noise_filter: NoiseFilterInput | None = None
+    if session.input.audio:
+        noise_filter = NoiseFilterInput(
+            session.input.audio, noise["mode"], krisp=krisp is not None,
+            on_db=NOISE_AUTO_ON_DB, off_db=NOISE_AUTO_OFF_DB,
+            on_change=lambda on, db: call_log.feed.noise(noise["mode"], on, db, krisp is not None),
+        )
+        session.input.audio = noise_filter
+        call_log.noise_filter = noise_filter
+        if call_log.feed.on:
+            _bg(_noise_feed(call_log.feed, noise_filter, session))
 
     # Our own recording, kept on this PC and sent to SmenX: client on the left, AI on the right,
     # placed where each was heard / played, so the website can play it in sync with the text.
@@ -1083,6 +1133,19 @@ async def entrypoint(ctx: JobContext) -> None:
         await session.say(greeting, allow_interruptions=False)
     if ready:  # made after the greeting, so it never competes with this call's voice
         _bg(ready.make_all(main_voice, [greeting, WHERE_WRONG, ASK_AGAIN, ASK_WHOLE]))
+
+
+async def _noise_feed(feed: LiveFeed, nf: NoiseFilterInput, session: AgentSession) -> None:
+    """Every 2 s, the background level and whether the filter is on, for the Test page."""
+    closed = asyncio.Event()
+    session.on("close", lambda _ev: closed.set())
+    while not closed.is_set():
+        if nf.meter.ready:
+            feed.noise(nf.mode, nf.active, nf.background_db, nf.krisp)
+        try:
+            await asyncio.wait_for(closed.wait(), timeout=2)
+        except asyncio.TimeoutError:
+            pass
 
 
 if __name__ == "__main__":

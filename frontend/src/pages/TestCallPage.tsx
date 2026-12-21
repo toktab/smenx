@@ -12,7 +12,9 @@ import {
 } from "livekit-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useNoiseSetting } from "../api/answerHooks";
 import { api } from "../api/client";
+import { NoiseFilterControl } from "../components/settings/NoiseFilter";
 import { useT, type TKey } from "../i18n";
 
 /**
@@ -34,7 +36,9 @@ type FeedMsg =
   | { t: "turn"; heard: string; mark: Mark; text?: string; reason?: string; by?: string; confidence?: number }
   | { t: "ai"; text: string }
   | { t: "state"; who: "ai" | "client"; state: string }
-  | { t: "call"; id: number };
+  | { t: "call"; id: number }
+  | { t: "noise"; mode: string; on: boolean; db: number; krisp?: boolean };
+type Noise = { mode: string; on: boolean; db: number; krisp?: boolean };
 
 const VIEW_KEY = "smenx-test-view";
 const AGENT_WAIT_MS = 25_000;
@@ -162,6 +166,8 @@ export default function TestCallPage() {
   const [error, setError] = useState("");
   const [needsSound, setNeedsSound] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [noise, setNoise] = useState<Noise | null>(null);
+  const noiseSetting = useNoiseSetting();
 
   const roomRef = useRef<Room | null>(null);
   const micA = useRef<Analyser | null>(null);
@@ -236,6 +242,9 @@ export default function TestCallPage() {
       case "call":
         setCallId(msg.id);
         break;
+      case "noise":
+        setNoise({ mode: msg.mode, on: msg.on, db: msg.db, krisp: msg.krisp });
+        break;
     }
   }, []);
 
@@ -246,6 +255,7 @@ export default function TestCallPage() {
     setCallId(null);
     setElapsed(0);
     setAiState("initializing");
+    setNoise(null);
     finals.current = [];
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setPhase("error");
@@ -294,7 +304,9 @@ export default function TestCallPage() {
       await room.connect(url, token);
       await room.startAudio().catch(() => {});
       setNeedsSound(!room.canPlaybackAudio);
-      await room.localParticipant.setMicrophoneEnabled(true, { echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+      // the browser's own noise suppression follows the noise filter setting: Off sends raw audio, to compare
+      const raw = (noiseSetting.data?.mode ?? "auto") === "off";
+      await room.localParticipant.setMicrophoneEnabled(true, { echoCancellation: true, noiseSuppression: !raw, autoGainControl: true });
       const mic = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track as LocalAudioTrack | undefined;
       if (mic) micA.current = createAudioAnalyser(mic, { cloneTrack: true });
       try {
@@ -390,6 +402,7 @@ export default function TestCallPage() {
           >
             {phase === "ended" || phase === "error" ? t("test.again") : t("test.start")}
           </button>
+          <NoiseFilterControl dark compact />
           <p className="max-w-md text-[12px] leading-relaxed text-[#71717a]">{t("test.needsAgent")}</p>
         </div>
       )}
@@ -399,6 +412,18 @@ export default function TestCallPage() {
           <div className="flex items-center gap-4 border-b border-[#27272a] px-4 py-3">
             <Bars level={anyLevel} className={aiTalking ? "text-[#60a5fa]" : "text-[#4ade80]"} />
             <span className={clsx("text-[13px]", aiTalking ? "text-[#60a5fa]" : "text-[#a1a1aa]")}>{status}</span>
+            {noise && (
+              <span
+                className={clsx(
+                  "ml-auto shrink-0 rounded border px-1.5 py-0.5 text-[11px] font-semibold",
+                  noise.on ? "border-[#16a34a] text-[#4ade80]" : "border-[#3f3f46] text-[#a1a1aa]",
+                )}
+                title={t("noise.live.title", { mode: t(`noise.mode.${noise.mode}` as TKey) })}
+              >
+                {noise.on ? t("noise.live.on") : t("noise.live.off")}
+                {noise.on && noise.krisp ? ` · ${t("noise.live.krisp")}` : ""} · {t("noise.live.bg", { db: noise.db })}
+              </span>
+            )}
           </div>
           <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6">
             {lines.length === 0 && !said && <p className="py-2 text-[#52525b]">{t("test.consoleEmpty")}</p>}

@@ -203,6 +203,25 @@ The answering AI is also told that the caller's words may be misheard and to go 
 Turn the fixer off with `WORD_FIXER=0`, the business words with `STT_KEYTERMS_AUTO=0`.
 Check it with: `venv\Scripts\python.exe tests\test_word_fixer.py`
 
+## Noise filter (wind, street, fan)
+
+Raw audio with wind or street noise makes speech recognition "hear" words nobody said. The agent cleans the
+caller's audio before speech recognition hears it, like Discord's noise suppression (`noise_filter.py`).
+Set it on the website: **Settings, AI answerer settings, Noise filter** (also on the Test page before Start).
+The agent reads it at the start of every call.
+
+- **Off**: raw audio (the Test page also turns off the browser's own noise suppression), to compare.
+- **Auto** (default): the agent measures the background noise all the time (the quiet part of the last 3
+  seconds) and turns the filter on when it is louder than `NOISE_AUTO_ON_DB` (-52 dB), off again below
+  `NOISE_AUTO_OFF_DB` (-58 dB) after at least 6 seconds. A clean voice is left untouched.
+- **On**: always filtered. With **Krisp** ticked, phone and website calls get LiveKit Cloud's Krisp noise
+  cancellation (the same kind Discord uses); console tests use the normal filter.
+
+The normal filter is a 150 Hz low cut (wind is mostly deep rumble) plus WebRTC noise suppression, on this PC,
+free. The recording is what the AI heard (after the filter). The Test page's console shows "filter on/off"
+and the measured background level; the log file has one line per switch and a summary at the end of the call.
+`NOISE_FILTER=off|on|auto` in `.env` overrides the website. After updating, run `setup.bat` once (Krisp package).
+
 ## Noise (things not said to the AI)
 
 The phone also hears a TV, people in the room, the caller talking to someone else, and speech recognition

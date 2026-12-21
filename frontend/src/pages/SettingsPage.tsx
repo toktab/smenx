@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { useHealth, useServerSettings } from "../api/hooks";
 import { useAnswererSettings } from "../components/settings/AnswererSettings";
 import { BackupSection } from "../components/settings/BackupSection";
+import { NoiseFilterControl } from "../components/settings/NoiseFilter";
 import { AiPicker, SttPicker } from "../components/settings/ModelPicker";
 import { ShortcutsList } from "../components/settings/Shortcuts";
 import { Usage } from "../components/settings/Usage";
@@ -119,6 +120,9 @@ export default function SettingsPage() {
                   <button className="btn btn-primary" onClick={() => useAnswererSettings.getState().set(true)}>
                     <Bot size={16} /> {t("settings.edit")}
                   </button>
+                </div>
+                <div className="mt-4 border-t border-[var(--row-line)] pt-4">
+                  <NoiseFilterControl />
                 </div>
               </Section>
               <Section id="models" title={t("settings.models")}>

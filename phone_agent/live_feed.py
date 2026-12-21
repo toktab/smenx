@@ -4,7 +4,7 @@ The Test page shows each line as speech recognition hears it, then marks it when
   related   said to the AI, it answers (with the fixed words, if the word fixer changed any)
   ignored   not said to the AI or misheard (TV, side talk, a phrase nobody said): no reply, kept in the saved text
   number    half a phone number: the agent waits for the rest
-and the AI's lines and its state (listening, thinking, speaking). Only a web test room gets this: in console
+and the AI's lines and its state (listening, thinking, speaking), and the noise filter (on/off, background level). Only a web test room gets this: in console
 mode and on real phone calls (the caller is a SIP phone) nothing is sent. Sending never breaks the call.
 """
 from __future__ import annotations
@@ -76,6 +76,10 @@ class LiveFeed:
 
     def state(self, who: str, state: str) -> None:
         self.send({"t": "state", "who": who, "state": str(state)})
+
+    def noise(self, mode: str, on: bool, db: float, krisp: bool = False) -> None:
+        """The noise filter: its mode, whether it is filtering now, and the background level in dBFS."""
+        self.send({"t": "noise", "mode": mode, "on": bool(on), "db": round(float(db)), "krisp": bool(krisp)})
 
     def call(self, smenx_id) -> None:
         self.send({"t": "call", "id": smenx_id})

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
@@ -46,6 +47,40 @@ def put_profile(body: Profile, db: Session = Depends(get_db)):
     val = body.model_dump()
     if row is None:
         db.add(AppSetting(setting_key=PROFILE_KEY, setting_value=val))
+    else:
+        row.setting_value = val
+    db.commit()
+    return val
+
+
+NOISE_KEY = "answerer_noise"
+NOISE_DEFAULT = {"mode": "auto", "krisp": True}
+
+
+class NoiseSetting(BaseModel):
+    """Noise filter for the phone agent's incoming audio (wind, street, fan).
+    off: raw audio. on: always filtered (Krisp on phone and website calls if krisp). auto: on when it is noisy."""
+
+    mode: Literal["off", "on", "auto"] = "auto"
+    krisp: bool = True
+
+
+@router.get("/answerer/noise")
+def get_noise(db: Session = Depends(get_db)):
+    row = db.get(AppSetting, NOISE_KEY)
+    saved = row.setting_value if row and isinstance(row.setting_value, dict) else {}
+    try:
+        return NoiseSetting(**{**NOISE_DEFAULT, **saved}).model_dump()
+    except Exception:  # noqa: BLE001  an old or broken value: the default
+        return dict(NOISE_DEFAULT)
+
+
+@router.put("/answerer/noise")
+def put_noise(body: NoiseSetting, db: Session = Depends(get_db)):
+    row = db.get(AppSetting, NOISE_KEY)
+    val = body.model_dump()
+    if row is None:
+        db.add(AppSetting(setting_key=NOISE_KEY, setting_value=val))
     else:
         row.setting_value = val
     db.commit()

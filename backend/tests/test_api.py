@@ -89,3 +89,14 @@ def test_provider_error_marks_failed(monkeypatch):
 def test_errors_shape():
     r = client.get("/api/recordings/nope")
     assert r.status_code == 404 and r.json() == {"error": {"code": "not_found", "message": "Recording not found"}}
+
+
+def test_noise_setting_default_save_and_reject():
+    assert client.get("/api/answerer/noise").json() == {"mode": "auto", "krisp": True}
+    r = client.put("/api/answerer/noise", json={"mode": "on", "krisp": False})
+    assert r.status_code == 200 and r.json() == {"mode": "on", "krisp": False}
+    assert client.get("/api/answerer/noise").json() == {"mode": "on", "krisp": False}
+    assert client.put("/api/answerer/noise", json={"mode": "loud"}).status_code in (400, 422)
+    # the business profile is a separate setting: saving it keeps the noise filter
+    client.put("/api/answerer/profile", json={"business": "x", "greeting": "", "closing": ""})
+    assert client.get("/api/answerer/noise").json()["mode"] == "on"

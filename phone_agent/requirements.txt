@@ -1,3 +1,4 @@
 livekit-agents[deepgram,azure,google,silero,elevenlabs,openai]~=1.9
 httpx>=0.27
 python-dotenv>=1.0
+livekit-plugins-noise-cancellation~=0.3
