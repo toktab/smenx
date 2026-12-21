@@ -50,7 +50,11 @@ recording, number moments and call note, exactly like a console test.
    https (phone browsers allow the microphone only over https) and prints the address to open on the phone,
    for example `https://192.168.100.5:5173/test`. The phone and the PC must be on the same Wi-Fi. The phone
    warns that the certificate is not trusted (it is made on your PC): choose Advanced, then Continue.
-   If Windows asks whether Node.js may use the network, allow it on private networks.
+   The start script makes sure the phone can get in (`phone-network.ps1`): it adds a firewall rule for your
+   Wi-Fi only, removes Node.js block rules, and asks whether to mark the Wi-Fi Private if Windows blocks all
+   incoming connections on it (Windows asks for administrator permission once). It then checks the site is up
+   and shows a QR code to scan with the phone's camera. If the phone still cannot open it, the phone is on
+   another network (guest Wi-Fi, mobile data) or the router keeps Wi-Fi devices apart ("AP isolation").
 
 **Console** shows the listening bars, what speech recognition heard as you talk, the AI's lines, and a mark on
 each of your lines when you finish it:
