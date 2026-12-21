@@ -344,6 +344,7 @@
   "test.mark.related": "საუბრის ნაწილი",
   "test.mark.ignored": "არასწორად გაიგო / არა AI-ს",
   "test.mark.number": "ნომერი, ელოდება",
+  "test.mark.echo": "AI-ს საკუთარი ხმა (ექო), იგნორირებულია",
   "test.mark.pending": "ისმენს…",
   "test.legend.related": "ეხება საუბარს, AI პასუხობს",
   "test.legend.ignored": "არასწორად გაიგო ან AI-ს არ ეთქვა, პასუხი არ არის",

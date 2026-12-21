@@ -207,6 +207,16 @@ The answering AI is also told that the caller's words may be misheard and to go 
 Turn the fixer off with `WORD_FIXER=0`, the business words with `STT_KEYTERMS_AUTO=0`.
 Check it with: `venv\Scripts\python.exe tests\test_word_fixer.py`
 
+## Echo guard (the AI hearing itself)
+
+Without headphones the speakers play the AI and the microphone hears it again; speech recognition then writes
+the AI's own (garbled) sentence as if the caller said it, and the AI stops or answers itself. While the AI
+talks, and 1.5 s after (`ECHO_TAIL_S`), every piece that is heard is compared word by word with what the AI is
+saying (`echo_guard.py`, fuzzy, so a garbled echo still matches). Echo words are taken out; if fewer than
+2 real words are left, the piece is dropped: no interruption, nothing in the saved text. Your own words do not
+match the AI's, so talking over it still stops it, as before. An answer you start after the AI finished is
+never touched. The Test page's console shows dropped echo dimmed and struck through. `ECHO_GUARD=0` turns it off.
+
 ## Noise filter (wind, street, fan)
 
 Raw audio with wind or street noise makes speech recognition "hear" words nobody said. The agent cleans the

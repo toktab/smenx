@@ -34,6 +34,7 @@ from livekit.agents.voice.recorder_io import RecorderIO
 import livekit.agents.voice.recorder_io.recorder_io as _recorder_mod
 from livekit.plugins import azure, deepgram, elevenlabs, google, openai, silero
 
+from echo_guard import EchoGuard
 from georgian_numbers import read_spoken_numbers, speak_numbers_georgian
 from live_feed import LiveFeed, is_web_test
 from number_capture import ASK_AGAIN, ASK_WHOLE, WHERE_WRONG, NumberCapture
@@ -265,6 +266,11 @@ STT_KEYTERMS = [t.strip() for t in env("STT_KEYTERMS").split(",") if t.strip()] 
 NOISE_FILTER = env("NOISE_FILTER").lower()
 NOISE_AUTO_ON_DB = float(env("NOISE_AUTO_ON_DB", "-52"))
 NOISE_AUTO_OFF_DB = float(env("NOISE_AUTO_OFF_DB", "-58"))
+# Echo guard: while the AI talks, words that are only its own voice coming back into the microphone (laptop
+# speakers, no headphones) are dropped, so it does not stop itself or answer its own words. The caller's
+# own words still interrupt it. ECHO_TAIL_S: how long after the AI stops its echo can still arrive.
+ECHO_GUARD = env("ECHO_GUARD", "1") not in ("0", "false", "no")
+ECHO_TAIL_S = float(env("ECHO_TAIL_S", "1.5"))
 READY_AUDIO = env("READY_AUDIO", "1") not in ("0", "false", "no")
 READY_AUDIO_DIR = HERE / "ready_audio"
 
@@ -479,6 +485,7 @@ class CallLog:
         self.timing = TimingLog(self.key, LOG_DIR / "timings.csv")  # how long each reply took
         self.ready_audio_said = False  # the AI line now being added was played from ready audio
         self.noise_filter = None  # NoiseFilterInput, for the log at the end
+        self.echo: EchoGuard | None = None  # drops the AI's own voice heard back by the microphone
         self.feed = LiveFeed()  # live lines for the website's Test page (sends nothing unless it is a web test)
         self._lock = asyncio.Lock()
         self._sent_ok = True
@@ -624,10 +631,14 @@ class CallLog:
         @session.on("agent_state_changed")
         def _agent_state(ev) -> None:
             self.feed.state("ai", ev.new_state)
+            if self.echo is not None:
+                self.echo.ai_state(ev.new_state == "speaking")
 
         @session.on("user_state_changed")
         def _user_state(ev) -> None:
             self.feed.state("client", ev.new_state)
+            if self.echo is not None and ev.new_state == "speaking":
+                self.echo.user_speaking()
 
     def ai_said(self, piece: str) -> None:
         if self.ai_now_at is None:
@@ -787,6 +798,9 @@ class PhoneAgent(Agent):
         """Passes speech recognition through unchanged; notes the word times of each final piece,
         so the moment a phone number was said can be marked in the recording (number_moments.py)."""
         async for ev in Agent.default.stt_node(self, audio, model_settings):
+            ev = self._without_echo(ev)
+            if ev is None:
+                continue
             if getattr(ev, "type", None) == lk_stt.SpeechEventType.FINAL_TRANSCRIPT:
                 try:
                     self.call_log.numbers.add_event(ev, self._stt_anchor(), time.time())
@@ -794,6 +808,28 @@ class PhoneAgent(Agent):
                 except Exception:  # noqa: BLE001
                     log.debug("could not note the word times", exc_info=True)
             yield ev
+
+    def _without_echo(self, ev):
+        """The AI's own voice heard back is taken out of what speech recognition heard (echo_guard.py)."""
+        echo = self.call_log.echo
+        kind = getattr(ev, "type", None)
+        if echo is None or kind not in (lk_stt.SpeechEventType.INTERIM_TRANSCRIPT,
+                                        lk_stt.SpeechEventType.PREFLIGHT_TRANSCRIPT,
+                                        lk_stt.SpeechEventType.FINAL_TRANSCRIPT):
+            return ev
+        try:
+            out = echo.filter_event(ev)
+        except Exception:  # noqa: BLE001
+            log.debug("echo guard failed", exc_info=True)
+            return ev
+        if out is not ev and kind == lk_stt.SpeechEventType.FINAL_TRANSCRIPT:
+            heard = ev.alternatives[0].text if ev.alternatives else ""
+            if out is None:
+                log.info("Echo of the AI's own voice, ignored: %r", heard)
+                self.call_log.feed.echo(heard)
+            else:
+                log.info("Echo taken out: %r -> %r", heard, out.alternatives[0].text)
+        return out
 
     def _stt_anchor(self) -> float | None:
         """Wall time where the speech recognition's word times count from (None: estimated instead)."""
@@ -825,8 +861,12 @@ class PhoneAgent(Agent):
 
     async def transcription_node(self, text, model_settings):
         self.call_log.ai_now, self.call_log.ai_now_at = "", None
+        if self.call_log.echo is not None:
+            self.call_log.echo.new_line()
         async for piece in Agent.default.transcription_node(self, text, model_settings):
             self.call_log.ai_said(str(piece))
+            if self.call_log.echo is not None:
+                self.call_log.echo.ai_text(str(piece))
             yield piece
 
 
@@ -1059,6 +1099,8 @@ async def entrypoint(ctx: JobContext) -> None:
     )
     if web_test:
         call_log.feed = LiveFeed(ctx.room)
+    if ECHO_GUARD:
+        call_log.echo = EchoGuard(tail_s=ECHO_TAIL_S, min_words=max(1, INTERRUPT_MIN_WORDS))
     call_log.watch(session)
     recorder: RecorderIO | None = None
 

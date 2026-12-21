@@ -81,5 +81,10 @@ class LiveFeed:
         """The noise filter: its mode, whether it is filtering now, and the background level in dBFS."""
         self.send({"t": "noise", "mode": mode, "on": bool(on), "db": round(float(db)), "krisp": bool(krisp)})
 
+    def echo(self, text: str) -> None:
+        """Speech recognition heard the AI's own voice coming back (speakers into the microphone): ignored."""
+        if (text or "").strip():
+            self.send({"t": "echo", "text": text.strip()})
+
     def call(self, smenx_id) -> None:
         self.send({"t": "call", "id": smenx_id})

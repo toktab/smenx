@@ -27,7 +27,7 @@ import { useT, type TKey } from "../i18n";
  * mark of each finished turn (related / ignored / waiting for the rest of a number), the AI's lines and states.
  */
 
-type Mark = "related" | "ignored" | "number";
+type Mark = "related" | "ignored" | "number" | "echo";
 type Line = { id: number; who: "client" | "ai"; text: string; heard?: string; mark?: Mark; reason?: string; by?: string };
 type Phase = "idle" | "connecting" | "waiting" | "live" | "ended" | "error";
 type View = "console" | "simple";
@@ -37,6 +37,7 @@ type FeedMsg =
   | { t: "ai"; text: string }
   | { t: "state"; who: "ai" | "client"; state: string }
   | { t: "call"; id: number }
+  | { t: "echo"; text: string }
   | { t: "noise"; mode: string; on: boolean; db: number; krisp?: boolean };
 type Noise = { mode: string; on: boolean; db: number; krisp?: boolean };
 
@@ -134,11 +135,11 @@ function ConsoleLine({ line }: { line: Line }) {
   const t = useT();
   const you = line.who === "client";
   return (
-    <div className={clsx("flex gap-3 py-1.5", line.mark === "ignored" && "opacity-75")}>
+    <div className={clsx("flex gap-3 py-1.5", line.mark === "ignored" && "opacity-75", line.mark === "echo" && "opacity-50")}>
       <span className={clsx("w-12 shrink-0 select-none text-right", you ? "text-[#a1a1aa]" : "text-[#60a5fa]")}>{you ? t("test.you") : "AI"}</span>
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-3">
-          <span className={clsx("min-w-0 flex-1 break-words", you ? "text-[#f4f4f5]" : "text-[#bfdbfe]", line.mark === "ignored" && "line-through decoration-[#d97706]/60")}>
+          <span className={clsx("min-w-0 flex-1 break-words", you ? "text-[#f4f4f5]" : "text-[#bfdbfe]", (line.mark === "ignored" || line.mark === "echo") && "line-through decoration-[#d97706]/60")}>
             {line.text || "…"}
           </span>
           <MarkBadge line={line} />
@@ -241,6 +242,10 @@ export default function TestCallPage() {
         break;
       case "call":
         setCallId(msg.id);
+        break;
+      case "echo":
+        // the AI's own voice heard back by the microphone: shown dimmed, it was not given to the AI
+        setLines((ls) => [...ls, { id: nextId.current++, who: "client", text: msg.text, mark: "echo" }]);
         break;
       case "noise":
         setNoise({ mode: msg.mode, on: msg.on, db: msg.db, krisp: msg.krisp });

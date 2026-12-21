@@ -344,6 +344,7 @@
   "test.mark.related": "related",
   "test.mark.ignored": "misheard / not for AI",
   "test.mark.number": "number, waiting",
+  "test.mark.echo": "AI's own voice (echo), ignored",
   "test.mark.pending": "hearing…",
   "test.legend.related": "related to the call, AI answers",
   "test.legend.ignored": "misheard or not said to the AI, no answer",
