@@ -92,7 +92,29 @@ export interface CallNumber {
   ai_check?: { value: string; agree: number; listens: number };
 }
 
+/** green = sure, yellow = a person should listen, red = not understood or not said, checking = being listened to now. */
+export type Level = "green" | "yellow" | "red" | "checking";
+export type FactKey = "name" | "wants" | "day" | "time" | "number";
+export const FACT_KEYS: FactKey[] = ["name", "wants", "day", "time", "number"];
+export interface Fact {
+  value: string; // day: 2026-12-28, time: 13:00, number: digits; "" = nothing
+  level: Level;
+}
+/** The five things shown about a call (backend/app/services/call_facts.py). */
+export type CallFacts = Record<FactKey, Fact> & { when_text: string };
+
+/** One row of the Clients page. */
+export interface Person {
+  call_id: number; // the call with the visit shown
+  facts: CallFacts;
+  level: Level; // the worst of the five
+  calls: number[]; // all their calls, newest first
+  last_call_at: string | null;
+}
+
 export interface Call {
+  facts: CallFacts;
+  level: Level;
   id: number;
   caller_number: string | null;
   dialed_number: string | null;
@@ -116,12 +138,21 @@ export interface Call {
   numbers_open: number; // not checked by a person yet
 }
 
-export function useCalls() {
+export function useCalls(size = 100) {
   return useQuery({
-    queryKey: ["calls"],
-    queryFn: () => api<{ items: Call[]; total: number; unread: number }>("/calls?page_size=100"),
+    queryKey: ["calls", size],
+    queryFn: () => api<{ items: Call[]; total: number; unread: number }>(`/calls?page_size=${size}`),
+    placeholderData: (old) => old,
     // new calls arrive from the phone agent; notes go from pending to done a few seconds later
-    refetchInterval: (q) => (q.state.data?.items.some((c) => c.status === "pending" || c.status === "live") ? 3000 : 15000),
+    refetchInterval: (q) => (q.state.data?.items.some((c) => c.status === "pending" || c.status === "live") ? 3000 : 5000),
+  });
+}
+
+export function usePeople() {
+  return useQuery({
+    queryKey: ["people"],
+    queryFn: () => api<{ items: Person[] }>("/people"),
+    refetchInterval: (q) => (q.state.data?.items.some((p) => p.level === "checking") ? 3000 : 10000),
   });
 }
 
@@ -134,6 +165,7 @@ export function useCall(id: number | null) {
       const call = q.state.data?.call;
       if (call?.status === "pending" || call?.status === "live") return 3000;
       if (call?.note?.verify?.status === "running") return 2000; // checking by ear: show each field as it is done
+      if (call && FACT_KEYS.some((k) => call.facts[k].level === "checking")) return 3000;
       // the note failed, but the number is still being heard again from the recording
       if (call?.status === "failed" && call.has_audio && call.updated_at) {
         const age = Date.now() - new Date(call.updated_at).getTime();
@@ -156,6 +188,7 @@ function useCallMutation<V>(fn: (v: V) => Promise<{ call?: Call } | unknown>) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["calls"] });
       qc.invalidateQueries({ queryKey: ["call"] });
+      qc.invalidateQueries({ queryKey: ["people"] });
     },
   });
 }

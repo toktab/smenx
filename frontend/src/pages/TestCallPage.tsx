@@ -376,7 +376,7 @@ export default function TestCallPage() {
             <>
               <p className="text-lg font-semibold text-white">{t("test.ended")}</p>
               <p className="max-w-md text-sm text-[#a1a1aa]">{t("test.endedHint")}</p>
-              <Link to={callId ? `/calls?id=${callId}` : "/calls"} className="text-sm font-semibold text-[#60a5fa] underline underline-offset-4">
+              <Link to={callId ? `/calls/${callId}` : "/calls"} className="text-sm font-semibold text-[#60a5fa] underline underline-offset-4">
                 {t("test.openCall")}
               </Link>
             </>

@@ -175,7 +175,8 @@ function connect(a: HTMLAudioElement, g: { ctx: AudioContext; client: GainNode; 
 
 export type CallPlayerState = ReturnType<typeof useCallPlayer>;
 
-export function CallPlayerBar({ p }: { p: CallPlayerState }) {
+/** simple: only play and the position, without the buttons that mute one side. */
+export function CallPlayerBar({ p, simple }: { p: CallPlayerState; simple?: boolean }) {
   const t = useT();
   if (!p.hasAudio) return <p className="text-sm text-muted">{t("calls.noAudio")}</p>;
   return (
@@ -196,8 +197,8 @@ export function CallPlayerBar({ p }: { p: CallPlayerState }) {
         onChange={(e) => p.seek(Number(e.target.value))}
         aria-label={t("calls.recording")}
       />
-      <SideToggle on={p.hearClient} onClick={() => p.setHearClient(!p.hearClient)} icon={<User size={15} />} label={t("calls.roleClient")} />
-      <SideToggle on={p.hearAi} onClick={() => p.setHearAi(!p.hearAi)} icon={<Bot size={15} />} label={t("calls.roleAi")} />
+      {!simple && <SideToggle on={p.hearClient} onClick={() => p.setHearClient(!p.hearClient)} icon={<User size={15} />} label={t("calls.roleClient")} />}
+      {!simple && <SideToggle on={p.hearAi} onClick={() => p.setHearAi(!p.hearAi)} icon={<Bot size={15} />} label={t("calls.roleAi")} />}
     </div>
   );
 }

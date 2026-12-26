@@ -205,7 +205,7 @@ export default function Transcript() {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
         <p className="text-muted">{(rec.error as any)?.status === 404 ? t("tr.notFound") : t("common.backendDown")}</p>
-        <Link className="btn" to="/">
+        <Link className="btn" to="/recordings">
           {t("nav.library")}
         </Link>
       </div>

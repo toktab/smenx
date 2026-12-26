@@ -64,12 +64,13 @@ cd frontend; npm run dev
 | Next uncertain word | N |
 | Search in transcript | Ctrl+F |
 
-The site has three pages, linked from the top bar:
+The top bar shows **Clients** and **Calls**; everything used less often is under **More**:
 
 | Page | What's there |
 | --- | --- |
-| **Recordings** (`/`) | Upload a file or record, then the list of everything (search, filter). Click one to open its transcript (`/r/:id`). |
-| **Calls** (`/calls`) | Phone calls the AI answered |
+| **Clients** (`/`) | Everybody who called, one row each, who comes soon first. Sort, filter, search. |
+| **Calls** (`/calls`) | One row per phone call the AI answered, the newest on top. Click one to listen to it and see the name, reason, day, time and number (`/calls/:id`); **Show everything** opens the conversation, the full note and the checks. |
+| **Recordings** (`/recordings`) | Upload a file or record, then the list of everything (search, filter). Click one to open its transcript (`/r/:id`). |
 | **Settings** (`/settings`) | Language, theme, AI models, phone answerer, usage, status, backup, shortcuts |
 
 In the code, `frontend/src/App.tsx` lists every page, and components sit in folders named after the page
@@ -112,7 +113,9 @@ cd backend; .\venv\Scripts\python.exe ..\.devtools\fake_elevenlabs.py
 ## Phone answerer (calls)
 
 The `phone_agent` folder answers phone calls in Georgian with the business info from Answerer settings,
-and sends each finished call here; Gemini writes a call note that shows on the **Calls** page (phone icon).
+and sends each finished call here; Gemini writes a call note that shows on the **Calls** page.
+After every call the name, reason, time and number are listened to again three times. Green: every listen heard
+the same (or you confirmed it). Yellow: please listen. Red: not understood or not said.
 Setup and the three test stages: [phone_agent/README.md](phone_agent/README.md).
 After updating, run `.\setup.ps1` once more (it adds the `call_notes` table).
 

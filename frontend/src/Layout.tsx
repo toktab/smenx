@@ -1,10 +1,11 @@
-import { AudioLines, Mic, Phone, Settings } from "lucide-react";
+import { AudioLines, Menu, Mic, Phone, Settings, Users } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "./api/client";
 import { useCalls } from "./api/callHooks";
 import { useHealth, useServerSettings } from "./api/hooks";
 import { AnswererSettingsModal } from "./components/settings/AnswererSettings";
+import { Popover } from "./components/ui/Popover";
 import { LiveRegion, Toasts } from "./components/ui/Toasts";
 import { useT } from "./i18n";
 import { SERVER_KEYS, useSettings } from "./stores/settingsStore";
@@ -72,63 +73,74 @@ function HealthBanner() {
   return <div className="border-b border-[var(--orange-line)] bg-[var(--orange-soft)] px-4 py-2 text-center text-sm font-semibold text-orange">{msgs.join(" · ")}</div>;
 }
 
-/** Top-right status: green when the backend, database and key are fine, red/orange otherwise. */
-function SystemStatus() {
+/** Everything used less often, behind one button: recordings, settings, and whether the system is fine. */
+function MoreMenu() {
   const t = useT();
   const health = useHealth();
   const h = health.data;
   const ok = !health.isError && h && h.db === "ok" && h.elevenlabs_key === "set";
-  if (!h && !health.isError) return null;
   return (
-    <div className="ml-auto hidden shrink-0 items-center gap-2 text-[13px] font-semibold md:flex">
-      <span
-        className="h-2 w-2 rounded-full"
-        style={{ background: ok ? "#16a34a" : health.isError ? "#dc2626" : "#d97706", boxShadow: `0 0 0 3px ${ok ? "#bbf7d0" : health.isError ? "#fecaca" : "#fde68a"}` }}
-      />
-      {ok ? t("app.ready") : t("app.notReady")}
-    </div>
+    <Popover
+      label={t("nav.more")}
+      trigger={() => (
+        <button type="button" className="btn h-9 px-3 text-sm">
+          <Menu size={16} /> <span className="hidden sm:inline">{t("nav.more")}</span>
+        </button>
+      )}
+    >
+      {(close) => (
+        <>
+          <Link to="/recordings" className="menu-item no-underline" onClick={close}>
+            <AudioLines size={16} /> {t("nav.library")}
+          </Link>
+          <Link to="/settings" className="menu-item no-underline" onClick={close}>
+            <Settings size={16} /> {t("nav.settings")}
+          </Link>
+          {(h || health.isError) && (
+            <div className="mt-1 flex items-center gap-2.5 border-t border-line px-2.5 pb-1 pt-2.5 text-xs text-muted">
+              <span className="mx-1 h-2 w-2 rounded-full" style={{ background: ok ? "#16a34a" : "#d97706" }} />
+              {ok ? t("app.ready") : t("app.notReady")}
+            </div>
+          )}
+        </>
+      )}
+    </Popover>
   );
 }
 
-const navClass = ({ isActive }: { isActive: boolean }) => `tab h-14 text-sm ${isActive ? "on" : ""}`;
+const navClass = ({ isActive }: { isActive: boolean }) => `tab !h-14 text-sm ${isActive ? "on" : ""}`;
 
-/** The frame around every page: a top bar with three links (Recordings, Calls, Settings) and the page below. */
+/** The frame around every page: a top bar with Clients and Calls (the rest is under More) and the page below. */
 export function Layout() {
   const t = useT();
   const unreadCalls = useCalls().data?.unread ?? 0;
-  const { pathname } = useLocation();
-  const onRecordings = pathname === "/" || pathname.startsWith("/r/");
   useSettingsSync();
   return (
     <div className="flex h-full flex-col">
       <HealthBanner />
       <header className="sticky top-0 z-40 border-b border-line bg-[var(--bg)]">
         <nav className="flex h-14 items-center gap-4 px-4 sm:gap-7 sm:px-6" aria-label={t("app.name")}>
-          <Link to="/" className="flex h-7 shrink-0 items-center gap-2.5 border-r border-line pr-3 font-bold tracking-tight sm:pr-4" aria-label={t("nav.library")}>
+          <Link to="/" className="hidden h-7 shrink-0 items-center gap-2.5 border-r border-line pr-4 font-bold tracking-tight sm:flex" aria-label={t("nav.people")}>
             <Logo />
-            <span className="hidden text-base sm:inline">{t("app.name")}</span>
+            <span className="text-base">{t("app.name")}</span>
           </Link>
           <div className="flex min-w-0 items-stretch gap-4 self-stretch overflow-x-auto scroll-none sm:gap-6">
-            <NavLink to="/calls" className={navClass} title={t("nav.calls")}>
-              <Phone size={17} />
-              <span className="hidden sm:inline">{t("nav.calls")}</span>
+            <NavLink to="/" end className={navClass}>
+              <Users size={17} className="hidden sm:block" />
+              {t("nav.people")}
+            </NavLink>
+            <NavLink to="/calls" className={navClass}>
+              <Phone size={17} className="hidden sm:block" />
+              {t("nav.calls")}
               {unreadCalls > 0 && <span className="count tabular">{unreadCalls}</span>}
             </NavLink>
-            <NavLink to="/" className={() => navClass({ isActive: onRecordings })} title={t("nav.library")}>
-              <AudioLines size={17} />
-              <span className="hidden sm:inline">{t("nav.library")}</span>
-            </NavLink>
-            <NavLink to="/settings" className={navClass} title={t("nav.settings")}>
-              <Settings size={17} />
-              <span className="hidden sm:inline">{t("nav.settings")}</span>
-            </NavLink>
           </div>
-          <SystemStatus />
           {/* Test call: its own page in a new tab, so it can also be opened on a phone */}
-          <Link to="/test" target="_blank" className="btn ml-auto h-9 shrink-0 gap-1.5 px-3 text-sm md:ml-0" title={t("nav.testHint")}>
+          <Link to="/test" target="_blank" className="btn ml-auto h-9 shrink-0 gap-1.5 px-3 text-sm" title={t("nav.testHint")} aria-label={t("nav.test")}>
             <Mic size={16} />
-            {t("nav.test")}
+            <span className="hidden sm:inline">{t("nav.test")}</span>
           </Link>
+          <MoreMenu />
         </nav>
       </header>
       <main className="flex min-h-0 flex-1 flex-col">
