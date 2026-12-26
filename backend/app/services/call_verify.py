@@ -10,6 +10,9 @@ where a number, a name or a time gets checked. For each field:
      meaning for a name, a reason or a time (a small AI judges that, since wording differs);
   4. percent = listens that agree / listens that worked. Where two or more listens agree on another value,
      that value is shown as a suggestion.
+Values the note has no moment for, or did not find at all, are looked for together in everything the caller said, by
+the two Gemini models only (Scribe already wrote the whole call down; doing it again would only cost credits). When
+both hear the same value it is written into the note, as one a person should still check ("searched").
 Results are kept in note["verify"]; while it runs, note["verify"]["done"] / ["total"] show the progress.
 """
 from __future__ import annotations
@@ -19,6 +22,7 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -27,6 +31,7 @@ from ..config import get_settings
 from . import ai_llm as ai
 from .audio import find_ffmpeg
 from .call_moments import _read_spoken, number_digits
+from .call_when import resolve
 from .stt_elevenlabs import STTError, _error_from_response
 
 log = logging.getLogger("calls")
@@ -41,11 +46,13 @@ FIELDS = {
 PAD_BEFORE_S, PAD_AFTER_S = 0.4, 0.8
 MAX_CLIP_S = 20.0  # one piece
 MAX_TOTAL_S = 40.0  # all pieces of a field together
+MAX_SEARCH_S = 120.0  # ... when a value is looked for in everything the caller said
 LISTEN_TIMEOUT_S = 25.0  # a listen or a comparison takes 1-3 s; one that hangs must not hold up the whole check
 NEAR_TURN_S = 0.6  # a moment this close to a client line belongs to it
 
 
-def clip_spans(turns: list[dict], moments: list[float], ranges: list[tuple[float, float]] = ()) -> list[tuple[float, float]]:
+def clip_spans(turns: list[dict], moments: list[float], ranges: list[tuple[float, float]] = (),
+               max_total: float = MAX_TOTAL_S) -> list[tuple[float, float]]:
     """`ranges`: start-end pieces that must be inside too (the phone agent's number moments).
     Each moment widened to its whole client line; overlapping ones joined. Several moments far apart
     (the reason said at the start and again later) stay separate pieces, joined into one clip by cut_clip."""
@@ -69,11 +76,17 @@ def clip_spans(turns: list[dict], moments: list[float], ranges: list[tuple[float
             spans.append((a, b))
     out, total = [], 0.0
     for a, b in reversed(spans):  # the last ones count most (a correction comes last)
-        if total + (b - a) > MAX_TOTAL_S and out:
+        if total + (b - a) > max_total and out:
             break
         out.insert(0, (round(a, 2), round(b, 2)))
         total += b - a
     return out
+
+
+def everything_said(turns: list[dict]) -> list[tuple[float, float]]:
+    """All the caller's lines, also those the phone agent left out: a number said in pieces can be among them."""
+    lines = [{**t, "ignored": False} for t in turns if t.get("role") == "client" and isinstance(t.get("start"), (int, float))]
+    return clip_spans(lines, [float(t["start"]) for t in lines], max_total=MAX_SEARCH_S)
 
 
 def cut_clip(audio: Path, spans: list[tuple[float, float]]) -> bytes:
@@ -131,6 +144,13 @@ def gemini_listen(model: str, wav: bytes, what: str) -> dict:
     return {"heard": str(out.get("heard") or "").strip(), "value": str(out.get("value") or "").strip()}
 
 
+SEARCH_SYSTEM = """You hear a Georgian phone call to a business: only the CALLER's voice, the pieces joined with short
+pauses (the assistant's questions are cut out). First write everything the caller says, from the beginning to the end
+(Georgian script, numbers as digits). Then give each value asked for, as the caller finally said it (if they corrected
+themselves, the corrected one). A short answer alone is often a value: a first name, a day, an hour, a row of digits.
+Use only what you hear; a value that is not said or not clear is an empty string."""
+
+
 JUDGE_SYSTEM = """You compare what independent listeners heard in a short piece of a Georgian phone call with the
 value written in the call note. For each listener, in order, give the value it heard (from its value, or from its
 words if it gave none; empty if it did not hear it) and whether it agrees with the note's value.
@@ -171,7 +191,7 @@ def _same(a: str, b: str) -> bool:
     return bool(x and y) and (x == y or (len(x) >= 4 and x in y) or (len(y) >= 4 and y in x))
 
 
-def judge(models: list[str], field: str, note_value: str, listens: list[dict]) -> list[dict]:
+def judge(models: list[str], field: str, note_value: str, listens: list[dict], at: datetime | None = None) -> list[dict]:
     """Fills each working listen's "value" and "agrees"."""
     ok = [x for x in listens if not x.get("error")]
     if field == "number":
@@ -181,8 +201,12 @@ def judge(models: list[str], field: str, note_value: str, listens: list[dict]) -
             x["agrees"] = bool(want) and x["value"] == want
         return listens
     for x in ok:  # plainly the same: no AI needed
-        if x.get("value") and _same(x["value"], note_value):
+        if x.get("value") and (_same(x["value"], note_value) or _key(field, x["value"], at) == _key(field, note_value, at)):
             x["agrees"] = True
+    if not note_value:  # nothing to compare with: score() looks for a value two listens share
+        for x in ok:
+            x["agrees"] = False
+        return listens
     rest = [x for x in ok if not x.get("agrees")]
     if not rest:
         return listens
@@ -210,7 +234,15 @@ def _norm(v: str) -> str:
     return " ".join(re.findall(r"[ა-ჰ]+|[a-z]+|\d+", (v or "").lower()))
 
 
-def score(field: str, listens: list[dict]) -> dict:
+def _key(field: str, value: str, at: datetime | None = None) -> str:
+    """The same for two ways of saying one value: "ორშაბათს პირველზე" and "ორშაბათს 13:00". at: when the call was."""
+    if field == "number":
+        return _digits_of(value)
+    when = resolve(value, at) if field == "time" else {}
+    return f"{when['day']} {when['clock']}" if any(when.values()) else _norm(value)
+
+
+def score(field: str, listens: list[dict], at: datetime | None = None) -> dict:
     """percent of the working listens that agree, and a suggestion when 2+ agree on another value."""
     ok = [x for x in listens if not x.get("error")]
     agree = sum(1 for x in ok if x.get("agrees"))
@@ -220,7 +252,7 @@ def score(field: str, listens: list[dict]) -> dict:
     for x in ok:
         if x.get("agrees") or not x.get("value"):
             continue
-        key = _digits_of(x["value"]) if field == "number" else _norm(x["value"])
+        key = _key(field, x["value"], at)
         if key:
             others[key] = others.get(key, 0) + 1
             shown.setdefault(key, x["value"])
@@ -231,7 +263,7 @@ def score(field: str, listens: list[dict]) -> dict:
     return out
 
 
-def correct_by_ear(r: dict) -> dict:
+def correct_by_ear(r: dict, at: datetime | None = None) -> dict:
     """No listen heard the note's value, and two or three heard the same other one: that one is taken
     (the note was written from the live speech recognition, which misheard). The old value is kept."""
     if r.get("suggestion") and not r.get("agree") and r.get("suggestion_count", 0) >= 2:
@@ -241,8 +273,8 @@ def correct_by_ear(r: dict) -> dict:
         r["percent"] = round(100 * r["agree"] / r["listens"]) if r.get("listens") else None
         for x in r.get("heard") or []:
             if not x.get("error"):
-                key = _digits_of if r.get("field") == "number" else _norm
-                x["agrees"] = bool(x.get("value")) and key(x["value"]) == key(r["value"])
+                field = str(r.get("field"))
+                x["agrees"] = bool(x.get("value")) and _key(field, x["value"], at) == _key(field, r["value"], at)
     return r
 
 
@@ -258,7 +290,52 @@ def listen_models(models: list[dict]) -> list[str]:
     return pick[:4]  # a backup for each listener
 
 
-def verify_field(field: str, note_value: str, wav: bytes, gemini_models: list[str], judge_models: list[str]) -> dict:
+def _listen(models: list[str], i: int, ask) -> dict:
+    """Listener i (0 or 1) hears the clip: models i, i + 2 ... until one answers."""
+    tried = models[i::2] or models
+    err = "no Gemini model"
+    for m in tried:
+        try:
+            return {"by": m, **ask(m)}
+        except Exception as e:  # noqa: BLE001
+            err = getattr(e, "message", str(e))[:200]
+    return {"by": tried[0] if tried else "Gemini", "error": err}
+
+
+def _compare(field: str, note_value: str, listens: list[dict], judge_models: list[str], at: datetime | None) -> dict:
+    try:
+        judge(judge_models, field, note_value, listens, at)
+    except Exception as e:  # noqa: BLE001
+        log.warning("verify %s: judging failed (%s)", field, getattr(e, "message", e))
+        for x in listens:
+            x.setdefault("agrees", False)
+    return correct_by_ear({"field": field, "value": note_value, **score(field, listens, at), "heard": listens}, at)
+
+
+def search_fields(todo: dict[str, str], wav: bytes, gemini_models: list[str], judge_models: list[str],
+                  at: datetime | None = None) -> dict[str, dict]:
+    """todo: field -> the note's value ("" = missing). wav: everything the caller said. Both listeners give all these
+    values at once: hearing the whole call they find a name or a number that they miss when asked for it alone."""
+    text = {"type": "STRING"}
+    schema = {"type": "OBJECT", "properties": {"heard": text, **{f: text for f in todo}}, "required": ["heard", *todo]}
+    prompt = "The values to give:\n" + "\n".join(f"{f}: {FIELDS[f][1]}" for f in todo)
+
+    def ask(m: str) -> dict:
+        return ai.gemini_listen_json(m, SEARCH_SYSTEM, prompt, schema, wav, timeout=LISTEN_TIMEOUT_S)
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = [f.result() for f in [pool.submit(_listen, gemini_models, i, ask) for i in (0, 1)]]
+    out = {}
+    for field, value in todo.items():
+        listens = [{"by": a["by"], "error": a["error"]} if a.get("error") else {"by": a["by"], "value": str(a.get(field) or "").strip()}
+                   for a in answers]
+        out[field] = {**_compare(field, value, listens, judge_models, at), "searched": True}
+    return out
+
+
+def verify_field(field: str, note_value: str, wav: bytes, gemini_models: list[str], judge_models: list[str],
+                 at: datetime | None = None) -> dict:
+    """wav: the moments where the caller said this value. at: when the call was (UTC)."""
     what = FIELDS[field][1]
 
     def scribe() -> dict:
@@ -272,25 +349,13 @@ def verify_field(field: str, note_value: str, wav: bytes, gemini_models: list[st
                 time.sleep(2)
         return {"by": "Scribe", "error": err}
 
-    def gem(i: int) -> dict:
-        tried = gemini_models[i::2] or gemini_models  # listener 1: models 0, 2; listener 2: models 1, 3
-        err = "no Gemini model"
-        for m in tried:
-            try:
-                return {"by": m, **gemini_listen(m, wav, what)}
-            except Exception as e:  # noqa: BLE001
-                err = getattr(e, "message", str(e))[:200]
-        return {"by": tried[0] if tried else "Gemini", "error": err}
+    def ask(m: str) -> dict:
+        return gemini_listen(m, wav, what)
 
     with ThreadPoolExecutor(3) as pool:
-        listens = [f.result() for f in [pool.submit(scribe), pool.submit(gem, 0), pool.submit(gem, 1)]]
-    try:
-        judge(judge_models, field, note_value, listens)
-    except Exception as e:  # noqa: BLE001
-        log.warning("verify %s: judging failed (%s)", field, getattr(e, "message", e))
-        for x in listens:
-            x.setdefault("agrees", False)
-    return correct_by_ear({"field": field, "value": note_value, **score(field, listens), "heard": listens})
+        jobs = [pool.submit(scribe), *(pool.submit(_listen, gemini_models, i, ask) for i in (0, 1))]
+        listens = [f.result() for f in jobs]
+    return _compare(field, note_value, listens, judge_models, at)
 
 
 def number_heard(r: dict) -> dict | None:
@@ -307,9 +372,11 @@ def number_heard(r: dict) -> dict | None:
     return {"value": best, "agree": counts[best], "listens": len(ok)}
 
 
-def fields_to_check(note: dict, numbers: list[dict]) -> dict[str, tuple[str, list[float]]]:
-    """field -> (the note's value, moments in seconds) for every field the note has a value and a moment for."""
+def fields_to_check(note: dict, numbers: list[dict], turns: list[dict] = ()) -> dict[str, tuple[str, list[float]]]:
+    """field -> (the note's value, moments in seconds). No moments: look for it in everything the caller said.
+    When the note itself could not be written only the number is checked (the others have nowhere to go)."""
     moments = note.get("moments") or {}
+    can_search = bool(note and everything_said(turns))
     out = {}
     for field, (key, _) in FIELDS.items():
         value = str(note.get(key) or "").strip()
@@ -317,6 +384,6 @@ def fields_to_check(note: dict, numbers: list[dict]) -> dict[str, tuple[str, lis
         if field == "number":
             value = re.sub(r"\s*\([^)]*\)", "", value).strip()
             times = sorted({*times, *(float(n["start"]) for n in numbers if n.get("kind") == "phone" and n.get("start") is not None)})
-        if (value or field == "number") and times:  # a number the note missed is still listened to
+        if times and (value or field == "number") or can_search:  # a value the note missed is listened for too
             out[field] = (value, times)
     return out

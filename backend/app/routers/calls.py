@@ -17,14 +17,14 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ..config import get_settings
 from ..db import SessionLocal, get_db
 from ..errors import ApiError
 from ..models import AppSetting, CallNote
 from ..services import ai_llm as ai
-from ..services import call_rescribe, call_verify
+from ..services import call_facts, call_rescribe, call_verify
 from ..services.call_moments import number_digits
 
 router = APIRouter(tags=["calls"])
@@ -88,6 +88,11 @@ def _audio_file(c: CallNote):
     return get_settings().storage_path / c.audio_path if c.audio_path else None
 
 
+def _facts(c: CallNote) -> dict:
+    busy = c.status in ("live", "pending") or c.id in _noting or c.id in _refining or c.id in _verifying
+    return call_facts.facts(c, busy)
+
+
 def _out(c: CallNote, full: bool = True) -> dict:
     d = {
         "id": c.id,
@@ -106,6 +111,8 @@ def _out(c: CallNote, full: bool = True) -> dict:
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
         "created_at": c.created_at.isoformat() if c.created_at else None,
     }
+    d["facts"] = _facts(c)
+    d["level"] = call_facts.worst(d["facts"])
     nums = c.numbers or []
     # the callback number for the summary, digits only (the note AI sometimes writes words: "ხუთი ცხრა 96")
     digits, extra = number_digits((c.note or {}).get("callback_number"))
@@ -337,13 +344,13 @@ async def _verify(cid: int) -> None:
                 f = _audio_file(c)
                 if f is None or not f.exists():
                     return None
-                return dict(c.note or {}), list(c.transcript or []), list(c.numbers or []), f
+                return dict(c.note or {}), list(c.transcript or []), list(c.numbers or []), f, c.started_at
 
         data = await asyncio.to_thread(load)
         if data is None:
             return
-        note, turns, numbers, audio = data
-        todo = call_verify.fields_to_check(note, numbers)
+        note, turns, numbers, audio, at = data
+        todo = call_verify.fields_to_check(note, numbers, turns)
         if not todo:
             return
         result: dict = {"status": "running", "done": 0, "total": len(todo), "fields": {}}
@@ -368,11 +375,25 @@ async def _verify(cid: int) -> None:
                 if not spans:
                     raise RuntimeError("no moment in the recording")
                 wav = await asyncio.to_thread(call_verify.cut_clip, audio, spans)
-                r = await asyncio.to_thread(call_verify.verify_field, field, value, wav, listeners, judges)
+                r = await asyncio.to_thread(call_verify.verify_field, field, value, wav, listeners, judges, at)
                 r.update(start=spans[0][0], end=spans[-1][1], spans=spans)
             except Exception as e:  # noqa: BLE001
                 log.warning("call %s: %s not checked (%s)", cid, field, e)
                 r = {"value": value, "error": str(e)[:200], "spans": spans}
+            await done(field, r)
+
+        async def search(missing: dict[str, str]) -> None:
+            """The values without a known moment, all at once in everything the caller said."""
+            try:
+                wav = await asyncio.to_thread(call_verify.cut_clip, audio, call_verify.everything_said(turns))
+                got = await asyncio.to_thread(call_verify.search_fields, missing, wav, listeners, judges, at)
+            except Exception as e:  # noqa: BLE001
+                log.warning("call %s: %s not looked for (%s)", cid, ", ".join(missing), e)
+                got = {f: {"value": v, "error": str(e)[:200]} for f, v in missing.items()}
+            for field, r in got.items():
+                await done(field, r)
+
+        async def done(field: str, r: dict) -> None:
             async with lock:  # each field shows on the website as soon as it is done
                 result["fields"][field] = r
                 result["done"] += 1
@@ -381,7 +402,9 @@ async def _verify(cid: int) -> None:
                 if field == "number":
                     await asyncio.to_thread(_save_number_check, cid, call_verify.number_heard(r))
 
-        await asyncio.gather(*(one(f, v, t) for f, (v, t) in todo.items()))  # all fields at once
+        missing = {f: v for f, (v, times) in todo.items() if not times}
+        jobs = [one(f, v, times) for f, (v, times) in todo.items() if times]
+        await asyncio.gather(*jobs, *([search(missing)] if missing else []))  # all fields at once
         result["status"] = "done"
         await asyncio.to_thread(_save_verify, cid, result)
         log.info("call %s checked by ear: %s", cid,
@@ -528,12 +551,21 @@ def _finish_stale(db: Session, background: BackgroundTasks) -> None:
 @router.get("/calls")
 def list_calls(background: BackgroundTasks, page: int = 1, page_size: int = 30, db: Session = Depends(get_db)):
     _finish_stale(db, background)
-    page_size = max(1, min(page_size, 200))
+    page_size = max(1, min(page_size, 1000))
     q = select(CallNote).order_by(CallNote.created_at.desc(), CallNote.id.desc())
     total = db.scalar(select(func.count()).select_from(CallNote))
     unread = db.scalar(select(func.count()).select_from(CallNote).where(CallNote.is_read.is_(False)))
-    rows = db.scalars(q.offset((max(page, 1) - 1) * page_size).limit(page_size)).all()
+    rows = db.scalars(q.options(defer(CallNote.transcript)).offset((max(page, 1) - 1) * page_size).limit(page_size)).all()
     return {"items": [_out(c, full=False) for c in rows], "total": total, "unread": unread}
+
+
+@router.get("/people")
+def list_people(background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Everybody who called, one row each, with the visit they asked for (services/call_facts.py)."""
+    _finish_stale(db, background)
+    rows = db.scalars(select(CallNote).where(CallNote.status.in_(("done", "failed"))).options(defer(CallNote.transcript))
+                      .order_by(CallNote.id.desc())).all()
+    return {"items": call_facts.people([(c, _facts(c)) for c in rows])}
 
 
 @router.get("/calls/{cid}")
@@ -610,9 +642,11 @@ def check_field(cid: int, field: str, body: FieldCheck, db: Session = Depends(ge
     if field not in _NOTE_KEY:
         raise ApiError(404, "not_found", "Unknown field")
     c = db.get(CallNote, cid)
-    if c is None or not isinstance(c.note, dict):
+    if c is None:
         raise ApiError(404, "not_found", "Call not found")
-    note = dict(c.note)
+    if c.status in ("live", "pending"):
+        raise ApiError(409, "busy", "The note is still being written, try again in a moment")
+    note = dict(c.note or {"summary": "", "category": "other", "sentiment": "neutral", "follow_up": False, "key_points": []})
     verify = dict(note.get("verify") or {})
     checked = dict(verify.get("checked") or {})
     value = (body.value or "").strip()
@@ -623,10 +657,11 @@ def check_field(cid: int, field: str, body: FieldCheck, db: Session = Depends(ge
         original = prev["original"] if "original" in prev else str(note.get(_NOTE_KEY[field]) or "")
         checked[field] = {"value": value, "at": datetime.now(timezone.utc).isoformat(), "original": original}
         note[_NOTE_KEY[field]] = value
+        note.pop("empty", None)
     else:
         old = checked.pop(field, None)
-        if old and old.get("original"):
-            note[_NOTE_KEY[field]] = old["original"]
+        if old:
+            note[_NOTE_KEY[field]] = old.get("original") or ""
     verify["checked"] = checked
     note["verify"] = verify
     c.note = note
