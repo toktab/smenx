@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -40,11 +41,13 @@ FIELDS = {
 PAD_BEFORE_S, PAD_AFTER_S = 0.4, 0.8
 MAX_CLIP_S = 20.0  # one piece
 MAX_TOTAL_S = 40.0  # all pieces of a field together
+LISTEN_TIMEOUT_S = 25.0  # a listen or a comparison takes 1-3 s; one that hangs must not hold up the whole check
 NEAR_TURN_S = 0.6  # a moment this close to a client line belongs to it
 
 
-def clip_spans(turns: list[dict], moments: list[float]) -> list[tuple[float, float]]:
-    """Each moment widened to its whole client line; overlapping ones joined. Several moments far apart
+def clip_spans(turns: list[dict], moments: list[float], ranges: list[tuple[float, float]] = ()) -> list[tuple[float, float]]:
+    """`ranges`: start-end pieces that must be inside too (the phone agent's number moments).
+    Each moment widened to its whole client line; overlapping ones joined. Several moments far apart
     (the reason said at the start and again later) stay separate pieces, joined into one clip by cut_clip."""
     spans: list[tuple[float, float]] = []
     for t in sorted(moments):
@@ -56,6 +59,9 @@ def clip_spans(turns: list[dict], moments: list[float]) -> list[tuple[float, flo
             if isinstance(a, (int, float)) and a - NEAR_TURN_S <= t and (not isinstance(b, (int, float)) or t <= b + NEAR_TURN_S):
                 line = (float(a), float(b) if isinstance(b, (int, float)) else float(a) + 6.0)
         a, b = line or (t - 0.3, t + 6.0)
+        for ra, rb in ranges:
+            if ra <= b + NEAR_TURN_S and rb >= a - NEAR_TURN_S:
+                a, b = min(a, ra), max(b, rb)
         a, b = max(0.0, a - PAD_BEFORE_S), min(b + PAD_AFTER_S, a + MAX_CLIP_S)
         if spans and a <= spans[-1][1]:
             spans[-1] = (spans[-1][0], max(spans[-1][1], b))
@@ -102,7 +108,7 @@ def scribe_text(wav: bytes) -> str:
     data = {"model_id": s.elevenlabs_stt_model, "language_code": s.stt_language, "diarize": "false",
             "tag_audio_events": "false", "timestamps_granularity": "none"}
     url = s.elevenlabs_base_url.rstrip("/") + "/v1/speech-to-text"
-    with httpx.Client(timeout=httpx.Timeout(120, connect=20)) as c:
+    with httpx.Client(timeout=httpx.Timeout(60, connect=15)) as c:
         r = c.post(url, headers={"xi-api-key": s.elevenlabs_api_key}, data=data, files={"file": ("clip.wav", wav, "audio/wav")})
     if r.status_code != 200:
         raise _error_from_response(r)
@@ -121,7 +127,7 @@ LISTEN_SCHEMA = {
 
 
 def gemini_listen(model: str, wav: bytes, what: str) -> dict:
-    out = ai.gemini_listen_json(model, LISTEN_SYSTEM, f"The value to give: {what}.", LISTEN_SCHEMA, wav)
+    out = ai.gemini_listen_json(model, LISTEN_SYSTEM, f"The value to give: {what}.", LISTEN_SCHEMA, wav, timeout=LISTEN_TIMEOUT_S)
     return {"heard": str(out.get("heard") or "").strip(), "value": str(out.get("value") or "").strip()}
 
 
@@ -186,7 +192,7 @@ def judge(models: list[str], field: str, note_value: str, listens: list[dict]) -
     err: Exception | None = None
     for m in models:
         try:
-            got = ai.generate_json(m, JUDGE_SYSTEM, prompt, JUDGE_SCHEMA, 0.0).get("listens") or []
+            got = ai.generate_json(m, JUDGE_SYSTEM, prompt, JUDGE_SCHEMA, 0.0, timeout=LISTEN_TIMEOUT_S).get("listens") or []
             break
         except Exception as e:  # noqa: BLE001  busy: the next model judges
             err = e
@@ -256,11 +262,15 @@ def verify_field(field: str, note_value: str, wav: bytes, gemini_models: list[st
     what = FIELDS[field][1]
 
     def scribe() -> dict:
-        try:
-            text = scribe_text(wav)
-            return {"by": "Scribe", "heard": text, "value": ""}
-        except Exception as e:  # noqa: BLE001
-            return {"by": "Scribe", "error": getattr(e, "message", str(e))[:200]}
+        for attempt in range(2):
+            try:
+                return {"by": "Scribe", "heard": scribe_text(wav), "value": ""}
+            except Exception as e:  # noqa: BLE001
+                err = getattr(e, "message", str(e))[:200]
+                if not getattr(e, "retryable", False):
+                    break
+                time.sleep(2)
+        return {"by": "Scribe", "error": err}
 
     def gem(i: int) -> dict:
         tried = gemini_models[i::2] or gemini_models  # listener 1: models 0, 2; listener 2: models 1, 3
@@ -283,6 +293,20 @@ def verify_field(field: str, note_value: str, wav: bytes, gemini_models: list[st
     return correct_by_ear({"field": field, "value": note_value, **score(field, listens), "heard": listens})
 
 
+def number_heard(r: dict) -> dict | None:
+    """The phone number most listens heard: {"value", "agree", "listens"}. Shown at the number moment."""
+    ok = [x for x in r.get("heard") or [] if not x.get("error")]
+    counts: dict[str, int] = {}
+    for x in ok:
+        d = x.get("value") or ""
+        if len(d) >= 7:
+            counts[d] = counts.get(d, 0) + 1
+    if not counts:
+        return None
+    best = max(counts, key=lambda d: (counts[d], len(d) in (9, 12)))
+    return {"value": best, "agree": counts[best], "listens": len(ok)}
+
+
 def fields_to_check(note: dict, numbers: list[dict]) -> dict[str, tuple[str, list[float]]]:
     """field -> (the note's value, moments in seconds) for every field the note has a value and a moment for."""
     moments = note.get("moments") or {}
@@ -293,6 +317,6 @@ def fields_to_check(note: dict, numbers: list[dict]) -> dict[str, tuple[str, lis
         if field == "number":
             value = re.sub(r"\s*\([^)]*\)", "", value).strip()
             times = sorted({*times, *(float(n["start"]) for n in numbers if n.get("kind") == "phone" and n.get("start") is not None)})
-        if value and times:
+        if (value or field == "number") and times:  # a number the note missed is still listened to
             out[field] = (value, times)
     return out

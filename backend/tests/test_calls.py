@@ -54,8 +54,37 @@ def test_failed_note_can_be_retried(monkeypatch):
     c = client.get(f"/api/calls/{cid}").json()["call"]
     assert c["status"] == "failed" and "Rate limited" in c["error_message"]
     _fake_models(monkeypatch)
-    c = client.post(f"/api/calls/{cid}/summarize", json={}).json()["call"]
+    r = client.post(f"/api/calls/{cid}/summarize", json={}).json()["call"]
+    assert r["status"] == "pending" and r["error_message"] is None  # answers at once, works in the background
+    c = client.get(f"/api/calls/{cid}").json()["call"]
     assert c["status"] == "done"
+
+
+def test_busy_model_another_one_writes_the_note(monkeypatch):
+    models = [{"id": i, "provider": p} for i, p in (("gemini-x-flash", "gemini"), ("gemini-y-flash", "gemini"), ("groq:g", "groq"))]
+    monkeypatch.setattr(ai_llm, "list_models", lambda: models)
+    tried = []
+
+    def busy(model, *a):
+        tried.append(model)
+        if len(tried) < 5:
+            raise ai_llm.AIError("provider_error", "Gemini is unavailable (503).")
+        return {"summary": "s", "category": "other", "sentiment": "neutral", "follow_up": False, "key_points": []}
+
+    monkeypatch.setattr(ai_llm, "summarize_call", busy)
+    cid = client.post("/api/calls", json=CALL).json()["id"]
+    c = client.get(f"/api/calls/{cid}").json()["call"]
+    assert tried == ["gemini-x-flash", "gemini-y-flash", "groq:g", "gemini-x-flash", "gemini-y-flash"]  # round 2
+    assert c["status"] == "done" and c["note_model"] == "gemini-y-flash"
+
+
+def test_writing_the_note_again_keeps_what_a_person_checked(monkeypatch):
+    _fake_models(monkeypatch)
+    cid = client.post("/api/calls", json=CALL).json()["id"]
+    client.patch(f"/api/calls/{cid}/fields/name", json={"value": "ნინო ბ."})
+    client.post(f"/api/calls/{cid}/summarize", json={})
+    note = client.get(f"/api/calls/{cid}").json()["call"]["note"]
+    assert note["client_name"] == "ნინო ბ." and note["verify"]["checked"]["name"]["value"] == "ნინო ბ."
 
 
 def test_call_without_client_speech_needs_no_ai(monkeypatch):

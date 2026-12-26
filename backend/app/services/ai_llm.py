@@ -116,7 +116,7 @@ def _gemini_check_model(model_id: str) -> dict:
 
 
 def _gemini_generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2,
-                          audio: tuple[bytes, str] | None = None) -> dict:
+                          audio: tuple[bytes, str] | None = None, timeout: float | None = None) -> dict:
     parts: list[dict] = [{"text": prompt}]
     if audio is not None:  # (bytes, mime type): Gemini listens to it
         parts.insert(0, {"inline_data": {"mime_type": audio[1], "data": base64.b64encode(audio[0]).decode("ascii")}})
@@ -128,7 +128,7 @@ def _gemini_generate_json(model_id: str, system: str, prompt: str, schema: dict,
     last: AIError | None = None
     for attempt in range(2):
         try:
-            with _client() as c:
+            with _client(timeout) as c:
                 r = c.post(f"/v1beta/models/{model_id}:generateContent", json=body)
             if r.status_code >= 500:
                 last = AIError("provider_error", f"Gemini is unavailable ({r.status_code}).")
@@ -150,6 +150,8 @@ def _gemini_generate_json(model_id: str, system: str, prompt: str, schema: dict,
                 raise AIError("bad_response", "Gemini returned an answer that isn't valid JSON.")
         except httpx.TransportError as e:
             last = AIError("offline", f"Can't reach Gemini ({e.__class__.__name__}).", 503)
+            if timeout and isinstance(e, httpx.TimeoutException):
+                break  # the caller set a short limit and has another model to try: don't wait as long again
             time.sleep(2)
     raise last or AIError("provider_error", "Gemini call failed")
 
@@ -388,7 +390,8 @@ def _oa_check_model(provider: str, model: str) -> dict:
     return {"latency_ms": int((time.perf_counter() - t0) * 1000)}
 
 
-def _oa_generate_json(provider: str, model: str, system: str, prompt: str, schema: dict, temperature: float) -> dict:
+def _oa_generate_json(provider: str, model: str, system: str, prompt: str, schema: dict, temperature: float,
+                      timeout: float | None = None) -> dict:
     name = PROVIDERS[provider]["name"]
     if not _key_set(provider):
         raise AIError("no_api_key", f"Add {_oa_conf(provider)[2]} to backend/.env and restart the backend.", 400)
@@ -402,7 +405,7 @@ def _oa_generate_json(provider: str, model: str, system: str, prompt: str, schem
     last: AIError | None = None
     for attempt in range(3):
         try:
-            with _oa_client(provider) as c:
+            with _oa_client(provider, timeout) as c:
                 r = c.post("/chat/completions", json=body)
             if r.status_code >= 500:
                 last = AIError("provider_error", f"{name} is unavailable ({r.status_code}).")
@@ -429,6 +432,8 @@ def _oa_generate_json(provider: str, model: str, system: str, prompt: str, schem
                 raise AIError("bad_response", f"{name} returned an answer that isn't valid JSON.")
         except httpx.TransportError as e:
             last = AIError("offline", f"Can't reach {name} ({e.__class__.__name__}).", 503)
+            if timeout and isinstance(e, httpx.TimeoutException):
+                break
             time.sleep(2)
     raise last or AIError("provider_error", f"{name} call failed")
 
@@ -483,18 +488,35 @@ def check_model(model_id: str) -> dict:
     return _gemini_check_model(_bare(model_id)) if p == "gemini" else _oa_check_model(p, _bare(model_id))
 
 
-def generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2) -> dict:
+def fallback_models(models: list[dict], first: str | None = None) -> list[str]:
+    """Models to try in turn: `first`, two other Gemini Flash models (one is often busy while another is not),
+    then the best model of every other provider that works."""
+    out = [first] if first else []
+    flash = [m["id"] for m in models if provider_of(m["id"]) == "gemini" and "flash" in m["id"] and m["id"] not in out]
+    s = get_settings()
+    named = [x.strip() for x in (s.call_verify_models or "").split(",")]
+    flash.sort(key=lambda i: named.index(i) if i in named else len(named))  # the quick ones first
+    out += flash[:2]
+    for pid in PROVIDERS:
+        if pid != "gemini":
+            out += [m["id"] for m in models if provider_of(m["id"]) == pid and m["id"] not in out][:1]
+    return out
+
+
+def generate_json(model_id: str, system: str, prompt: str, schema: dict, temperature: float = 0.2,
+                  timeout: float | None = None) -> dict:
     p = provider_of(model_id)
     if p == "gemini":
-        return _gemini_generate_json(_bare(model_id), system, prompt, schema, temperature)
-    return _oa_generate_json(p, _bare(model_id), system, prompt, schema, temperature)
+        return _gemini_generate_json(_bare(model_id), system, prompt, schema, temperature, timeout=timeout)
+    return _oa_generate_json(p, _bare(model_id), system, prompt, schema, temperature, timeout)
 
 
-def gemini_listen_json(model_id: str, system: str, prompt: str, schema: dict, audio: bytes, mime: str = "audio/wav") -> dict:
+def gemini_listen_json(model_id: str, system: str, prompt: str, schema: dict, audio: bytes, mime: str = "audio/wav",
+                       timeout: float | None = None) -> dict:
     """Gemini hears a short audio clip and answers as JSON (Gemini models only)."""
     if provider_of(model_id) != "gemini":
         raise AIError("not_gemini", "Only Gemini models can listen to audio", 400)
-    return _gemini_generate_json(_bare(model_id), system, prompt, schema, 0.0, audio=(audio, mime))
+    return _gemini_generate_json(_bare(model_id), system, prompt, schema, 0.0, audio=(audio, mime), timeout=timeout)
 
 
 # ------------------------------------------------------------------ AI answerer
@@ -541,6 +563,8 @@ def answer_turns(model_id: str, turns: list[dict], business: str, greeting: str 
 
 
 # ------------------------------------------------------------------ phone call notes
+
+NOTE_TIMEOUT_S = 60.0  # a model slower than this is given up and the next one writes the note
 
 CALL_NOTE_SYSTEM = """You read the transcript of a phone call between a business's AI phone assistant and a client.
 Write a short, accurate call note for the business owner. Use only what was said in the call; never invent
@@ -601,7 +625,7 @@ def summarize_call(model_id: str, turns: list[dict], caller_number: str | None =
     if started_at:
         meta.append(f"Call started at: {started_at}")
     prompt = ("\n".join(meta) + "\n\n" if meta else "") + "TRANSCRIPT:\n" + lines[-30000:]
-    note = generate_json(model_id, system, prompt, CALL_NOTE_SCHEMA, temperature=0.1)
+    note = generate_json(model_id, system, prompt, CALL_NOTE_SCHEMA, temperature=0.1, timeout=NOTE_TIMEOUT_S)
     note.setdefault("key_points", [])
     note["follow_up"] = bool(note.get("follow_up"))
     note["moments"] = said_moments(turns, note.pop("said_at", None))  # seconds in the recording, per field

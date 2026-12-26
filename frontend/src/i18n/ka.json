@@ -291,6 +291,7 @@
   "calls.numbers.play": "ამ მომენტის მოსმენა",
   "calls.numbers.stop": "გაჩერება",
   "calls.numbers.heard": "AI-მ გაიგონა",
+  "calls.numbers.aiCheck": "ზარის შემდეგ: {number} ({listens}-დან {agree}-ჯერ გაიგონა)",
   "calls.numbers.notUnderstood": "ვერ გაიგონა",
   "calls.numbers.words": "გაგონილი სიტყვები",
   "calls.numbers.status.ok": "ციფრების რაოდენობა სწორია",

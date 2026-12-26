@@ -99,3 +99,15 @@ def test_timing_is_kept_on_turns(monkeypatch):
     call = {"live": True, "transcript": [{"role": "ai", "text": "კი", "timing": {"total": 1.42, "ai_first_word": 0.61}}]}
     cid = client.post("/api/calls", json=call).json()["id"]
     assert client.get(f"/api/calls/{cid}").json()["call"]["transcript"][0]["timing"]["total"] == 1.42
+
+
+def test_number_said_in_pieces_is_one_line_and_not_ignored():
+    """26 Dec web test: Scribe heard "5 9 9 ... 38 08 22", but the live line had a wrong time, so it was left out."""
+    turns = [{"role": "ai", "text": "რომელ ნომერზე დაგიკავშირდეთ?", "start": 38.1, "end": 40.1},
+             {"role": "client", "text": "ხუთი ცხრა ცხრა, ოცდათვრამეტი, ნულა 22.", "start": 48.85}]
+    words = [{"text": "599", "start": 41.16, "end": 41.48}, {"text": "38", "start": 43.12, "end": 43.5},
+             {"text": "08", "start": 43.6, "end": 44.0}, {"text": "22.", "start": 44.2, "end": 44.78}]
+    numbers = [{"kind": "phone", "start": 39.25, "end": 39.25, "digits": 0}, {"kind": "phone", "start": 41.05, "end": 45.13, "digits": 8}]
+    out, _ = merge_into_turns(turns, words, numbers)
+    assert out[1]["text"] == "599 38 08 22." and "ignored" not in out[1]
+    assert (out[1]["start"], out[1]["end"]) == (41.16, 44.78)

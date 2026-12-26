@@ -88,6 +88,8 @@ export interface CallNumber {
   timing: "words" | "segment" | "estimate"; // how exact start/end are
   verified?: string; // the right number, typed or confirmed by a person
   verified_at?: string;
+  /** The number heard again from the recording after the call: how many of the listens heard `value`. */
+  ai_check?: { value: string; agree: number; listens: number };
 }
 
 export interface Call {
@@ -132,6 +134,11 @@ export function useCall(id: number | null) {
       const call = q.state.data?.call;
       if (call?.status === "pending" || call?.status === "live") return 3000;
       if (call?.note?.verify?.status === "running") return 2000; // checking by ear: show each field as it is done
+      // the note failed, but the number is still being heard again from the recording
+      if (call?.status === "failed" && call.has_audio && call.updated_at) {
+        const age = Date.now() - new Date(call.updated_at).getTime();
+        if (age > -60_000 && age < 90_000) return 3000;
+      }
       // a call that just got its note: the check by ear starts a moment later
       if (call?.status === "done" && call.has_audio && !call.note?.verify && !call.note?.empty && call.updated_at) {
         const age = Date.now() - new Date(call.updated_at).getTime(); // the server's local time, like the browser's

@@ -22,6 +22,13 @@ def fresh_db():
     yield
 
 
+@pytest.fixture(autouse=True)
+def no_waits(monkeypatch):
+    """The call note's rounds over the AI models run without the waits between them."""
+    from app.routers import calls
+    monkeypatch.setattr(calls, "NOTE_ROUNDS_S", (0, 0))
+
+
 @pytest.fixture
 def db():
     s = SessionLocal()

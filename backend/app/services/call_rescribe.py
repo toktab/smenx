@@ -84,8 +84,9 @@ def client_words(resp: dict) -> list[dict]:
     return out
 
 
-def merge_into_turns(turns: list[dict], words: list[dict]) -> tuple[list[dict], int]:
-    """The call's turns with the client turns' text taken from Scribe's words. Returns (turns, lines changed)."""
+def merge_into_turns(turns: list[dict], words: list[dict], numbers: list[dict] | None = None) -> tuple[list[dict], int]:
+    """The call's turns with the client turns' text taken from Scribe's words. Returns (turns, lines changed).
+    `numbers`: the phone agent's number moments. Words said there are the caller's number, never noise."""
     if not words:
         return turns, 0
     result = [dict(t) for t in turns]
@@ -131,15 +132,26 @@ def merge_into_turns(turns: list[dict], words: list[dict]) -> tuple[list[dict], 
         t["from_recording"] = True
         changed += 1
 
+    spoken = [(float(n["start"]) - BEFORE_S, float(n["end"]) + AFTER_S) for n in numbers or []
+              if n.get("kind", "phone") == "phone" and n.get("start") is not None and n.get("end") is not None and n.get("digits")]
+
+    def moment(w: dict) -> tuple[float, float] | None:
+        mid = (w["start"] + w["end"]) / 2
+        return next((x for x in spoken if x[0] <= mid <= x[1]), None)
+
     run: list[dict] = []
     for w in [*unassigned, None]:
-        if w is not None and (not run or w["start"] - run[-1]["end"] <= RUN_GAP_S):
-            run.append(w)
+        if w is not None and (not run or (moment(w) == moment(run[-1])
+                                          and (moment(w) or w["start"] - run[-1]["end"] <= RUN_GAP_S))):
+            run.append(w)  # a number said in pieces stays one line
             continue
-        if len(run) >= 2:
-            result.append({"role": "client", "text": " ".join(x["text"] for x in run), "start": round(run[0]["start"], 2),
-                           "end": round(run[-1]["end"], 2), "ignored": True, "ignore_reason": UNHEARD_REASON,
-                           "from_recording": True})
+        is_number = bool(run) and moment(run[0]) is not None
+        if len(run) >= 2 or is_number:
+            line = {"role": "client", "text": " ".join(x["text"] for x in run), "start": round(run[0]["start"], 2),
+                    "end": round(run[-1]["end"], 2), "from_recording": True}
+            if not is_number:
+                line |= {"ignored": True, "ignore_reason": UNHEARD_REASON}
+            result.append(line)
             changed += 1
         run = [w] if w is not None else []
     result.sort(key=lambda t: t.get("start", float("inf")))

@@ -1,9 +1,9 @@
 import clsx from "clsx";
-import { AlertTriangle, Check, Hash, Pause, Pencil, Play, Undo2 } from "lucide-react";
+import { AlertTriangle, Check, Ear, Hash, Pause, Pencil, Play, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { useCheckNumber, type Call, type CallNumber } from "../../api/callHooks";
 import { useT, type TKey } from "../../i18n";
-import { formatTime } from "../../lib/format";
+import { formatPhone, formatTime } from "../../lib/format";
 import type { CallPlayerState } from "./CallPlayer";
 import { toast } from "../ui/Toasts";
 
@@ -45,7 +45,11 @@ function NumberRow({ c, m, p }: { c: Call; m: CallNumber; p: CallPlayerState }) 
   const t = useT();
   const check = useCheckNumber();
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(m.verified ?? m.heard);
+  const ai = m.ai_check;
+  const aiSure = !!ai && ai.agree >= 2; // two or more listens of the recording heard the same number
+  // the check comes a few seconds after the call: it fills the box until the person types something
+  const [typed, setValue] = useState<string | null>(null);
+  const value = typed ?? m.verified ?? (aiSure ? formatPhone(ai.value) : m.heard);
   const playingThis = p.snippet === m.key && p.playing;
   const vars = { digits: m.digits, expected: m.expected ?? "?" };
 
@@ -106,6 +110,11 @@ function NumberRow({ c, m, p }: { c: Call; m: CallNumber; p: CallPlayerState }) 
             {!m.verified && m.low_confidence && m.confidence != null && (
               <span className="tag tag-orange">
                 {t("calls.numbers.unsure", { pct: Math.round(m.confidence * 100) })}
+              </span>
+            )}
+            {!m.verified && ai && (
+              <span className={clsx("tag", aiSure ? "tag-green" : "tag-orange")}>
+                <Ear size={12} /> {t("calls.numbers.aiCheck", { number: formatPhone(ai.value), agree: ai.agree, listens: ai.listens })}
               </span>
             )}
             {m.heard_text && (

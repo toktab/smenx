@@ -89,3 +89,41 @@ def test_all_listens_heard_another_value_corrects_it():
     r = v.correct_by_ear({"field": "number", "value": "59938022", **v.score("number", listens), "heard": listens})
     assert r["value"] == "599380822" and r["corrected_from"] == "59938022" and r["percent"] == 100
     assert all(x["agrees"] for x in r["heard"])
+
+
+def test_number_range_of_the_agent_is_inside_the_clip():
+    turns = [{"role": "client", "text": "599", "start": 41.16, "end": 41.48}]
+    assert v.clip_spans(turns, [41.05], [(41.05, 45.13)]) == [(40.65, 45.93)]
+
+
+def test_number_is_checked_even_when_the_note_failed(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.db import SessionLocal
+    from app.main import app
+    from app.models import CallNote
+    from app.services import ai_llm
+
+    monkeypatch.setattr(ai_llm, "list_models", lambda: [{"id": "gemini-a-flash", "provider": "gemini"}, {"id": "gemini-b-flash", "provider": "gemini"}])
+
+    def busy(*a):
+        raise ai_llm.AIError("provider_error", "Gemini is unavailable (503).")
+
+    monkeypatch.setattr(ai_llm, "summarize_call", busy)
+    monkeypatch.setattr(v, "cut_clip", lambda audio, spans: b"wav")
+    monkeypatch.setattr(v, "scribe_text", lambda wav: "599 38 08 22")
+    monkeypatch.setattr(v, "gemini_listen", lambda m, wav, what: {"heard": "", "value": "599380822" if "a" in m[7:8] else "599380824"})
+    with SessionLocal() as db:
+        c = CallNote(status="failed", transcript=TURNS, audio_path="x.ogg",
+                     numbers=[{"key": "u1", "kind": "phone", "start": 29.0, "end": 29.0, "digits": 0},
+                              {"key": "m2", "kind": "phone", "start": 30.0, "end": 36.0, "digits": 8, "heard": "599 38 0 22"}])
+        db.add(c)
+        db.commit()
+        cid = c.id
+    from app.config import get_settings
+    (get_settings().storage_path / "x.ogg").write_bytes(b"OggS")
+    tc = TestClient(app)
+    tc.post(f"/api/calls/{cid}/summarize", json={})
+    c = tc.get(f"/api/calls/{cid}").json()["call"]
+    assert c["status"] == "failed" and c["note"] is None
+    assert c["numbers"][1]["ai_check"] == {"value": "599380822", "agree": 2, "listens": 3} and "ai_check" not in c["numbers"][0]
+    assert c["callback_digits"] == "599380822"

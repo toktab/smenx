@@ -109,6 +109,8 @@ def _out(c: CallNote, full: bool = True) -> dict:
     nums = c.numbers or []
     # the callback number for the summary, digits only (the note AI sometimes writes words: "ხუთი ცხრა 96")
     digits, extra = number_digits((c.note or {}).get("callback_number"))
+    if not digits:  # no note (or no number in it): the number heard again from the recording
+        digits = next((n["ai_check"]["value"] for n in nums if (n.get("ai_check") or {}).get("agree", 0) >= 2), "")
     d["callback_digits"], d["callback_extra"] = digits, extra
     d["numbers_count"] = len(nums)
     d["numbers_open"] = sum(1 for n in nums if not n.get("verified"))  # not checked by a person yet
@@ -118,7 +120,7 @@ def _out(c: CallNote, full: bool = True) -> dict:
     return d
 
 
-_HUMAN_FIELDS = ("verified", "verified_at")
+_KEPT_FIELDS = ("verified", "verified_at", "ai_check")
 
 
 def _merge_numbers(old: list[dict], new: list[NumberMoment]) -> list[dict]:
@@ -129,7 +131,7 @@ def _merge_numbers(old: list[dict], new: list[NumberMoment]) -> list[dict]:
     for m in new:
         d = m.model_dump()
         prev = by_key.pop(m.key, None) or {}
-        d.update({k: prev[k] for k in _HUMAN_FIELDS if prev.get(k)})
+        d.update({k: prev[k] for k in _KEPT_FIELDS if prev.get(k)})
         out.append(d)
     out += [n for n in by_key.values() if n.get("verified")]
     out.sort(key=lambda n: n.get("start") or 0)
@@ -145,6 +147,37 @@ def _check_token(token: str | None):
 def _note_lang(db: Session) -> str:
     row = db.get(AppSetting, "language")
     return row.setting_value if row and row.setting_value in ("ka", "en") else "ka"
+
+
+NOTE_ROUNDS_S = (0, 5, 20, 45)  # waits before each round over all models: "busy" (503) usually passes in seconds
+
+
+async def _write_note(model: str | None, turns: list[dict], caller: str | None, started: str | None, lang: str) -> tuple[dict, str]:
+    """The note and the model that wrote it. A busy, slow or used-up model: the next one writes it (other Gemini
+    models, then Groq / Mistral); all of them busy: again after a wait. Raises the first model's error at the end."""
+    first_err: ai.AIError | None = None
+    for wait in NOTE_ROUNDS_S:
+        await asyncio.sleep(wait)
+        try:
+            models = await asyncio.to_thread(ai.list_models)
+        except ai.AIError as e:
+            first_err = first_err or e
+            if e.code in ("no_api_key", "bad_api_key"):  # waiting does not help
+                break
+            continue
+        fast = get_settings().call_note_model
+        # a quick model by default: the note is ready seconds after the call (the fields are then checked
+        # by ear anyway); the bigger models took 30-50 s
+        first = model or (fast if fast and fast in {m["id"] for m in models} else ai.default_model(models))
+        if not first:
+            raise first_err or ai.AIError("no_model", "No AI model available", 502)
+        for m in ai.fallback_models(models, first):
+            try:
+                return await asyncio.to_thread(ai.summarize_call, m, turns, caller, started, lang), m
+            except ai.AIError as e:
+                log.warning("call note: %s failed (%s)", m, e.message)
+                first_err = first_err or e
+    raise first_err or ai.AIError("no_model", "No AI model available", 502)
 
 
 async def _summarize(cid: int, model: str | None = None) -> None:
@@ -166,16 +199,7 @@ async def _summarize(cid: int, model: str | None = None) -> None:
         note, used = {"summary": "", "category": "other", "sentiment": "neutral", "follow_up": False, "key_points": [], "empty": True}, None
     else:
         try:
-            if not model:
-                models = await asyncio.to_thread(ai.list_models)
-                fast = get_settings().call_note_model
-                # a quick model by default: the note is ready seconds after the call (the fields are then checked
-                # by ear anyway); the bigger models took 30-50 s
-                model = fast if fast and fast in {m["id"] for m in models} else ai.default_model(models)
-                if not model:
-                    raise ai.AIError("no_model", "No AI model available", 502)
-            note = await asyncio.to_thread(ai.summarize_call, model, turns, caller, started, lang)
-            used = model
+            note, used = await _write_note(model, turns, caller, started, lang)
         except ai.AIError as e:
             err = e.message
         except Exception as e:  # noqa: BLE001
@@ -188,12 +212,28 @@ async def _summarize(cid: int, model: str | None = None) -> None:
             if c is None or c.status == "live":  # the call went on meanwhile: the final update notes it again
                 return
             if note is not None:
+                checked = ((c.note or {}).get("verify") or {}).get("checked")
+                if checked:  # written again: what a person confirmed or typed stays
+                    note.update({_NOTE_KEY[f]: x["value"] for f, x in checked.items() if f in _NOTE_KEY})
+                    note["verify"] = {"status": "done", "done": 0, "total": 0, "fields": {}, "checked": checked}
                 c.note, c.note_model, c.status, c.error_message = note, used, "done", None
             else:
                 c.status, c.error_message = "failed", (err or "unknown error")[:2000]
             db.commit()
 
     await asyncio.to_thread(save)
+
+
+_noting: set[int] = set()  # calls whose note is being written (again) right now
+
+
+async def _note_and_verify(cid: int, model: str | None = None) -> None:
+    _noting.add(cid)
+    try:
+        await _summarize(cid, model)
+    finally:
+        _noting.discard(cid)
+    await _verify(cid)
 
 
 _refining: set[int] = set()  # calls whose recording is being re-transcribed right now
@@ -215,16 +255,16 @@ async def _refine_and_summarize(cid: int) -> None:
                 if c is None or c.status == "live":
                     return None
                 f = _audio_file(c)
-                return (c.transcript or []), (f if f is not None and f.exists() else None)
+                return (c.transcript or []), list(c.numbers or []), (f if f is not None and f.exists() else None)
 
         data = await asyncio.to_thread(load)
         if data is None:
             return
-        turns, audio = data
+        turns, numbers, audio = data
         if s.call_rescribe and s.api_key_set and audio is not None and any(t.get("role") == "client" for t in turns):
             try:
                 words = await asyncio.to_thread(call_rescribe.scribe_client_words, audio)
-                new_turns, changed = call_rescribe.merge_into_turns(turns, words)
+                new_turns, changed = call_rescribe.merge_into_turns(turns, words, numbers)
                 if changed:
                     def save():
                         with SessionLocal() as db:
@@ -264,6 +304,23 @@ def _save_verify(cid: int, result: dict, fixed: dict | None = None) -> None:
             db.commit()
 
 
+def _save_number_check(cid: int, check: dict | None) -> None:
+    """The number heard again from the recording, kept at the moment it was said (the last one with digits).
+    It is there even when the AI note could not be written."""
+    with SessionLocal() as db:
+        c = db.get(CallNote, cid)
+        if c is None or not check:
+            return
+        nums = [dict(n) for n in c.numbers or []]
+        phones = [n for n in nums if n.get("kind") == "phone"]
+        target = next((n for n in reversed(phones) if n.get("digits")), phones[-1] if phones else None)
+        if target is None:
+            return
+        target["ai_check"] = check
+        c.numbers = nums
+        db.commit()
+
+
 async def _verify(cid: int) -> None:
     """Listens 3 times to each moment the caller said their name, number, reason and time (call_verify.py).
     Never raises; progress and results go to note["verify"]."""
@@ -275,12 +332,12 @@ async def _verify(cid: int) -> None:
         def load():
             with SessionLocal() as db:
                 c = db.get(CallNote, cid)
-                if c is None or c.status != "done" or not isinstance(c.note, dict) or c.note.get("empty"):
+                if c is None or c.status not in ("done", "failed") or (c.note or {}).get("empty"):
                     return None
                 f = _audio_file(c)
                 if f is None or not f.exists():
                     return None
-                return dict(c.note), list(c.transcript or []), list(c.numbers or []), f
+                return dict(c.note or {}), list(c.transcript or []), list(c.numbers or []), f
 
         data = await asyncio.to_thread(load)
         if data is None:
@@ -298,12 +355,15 @@ async def _verify(cid: int) -> None:
             # the fast listener models judge first (a few words to compare); busy: the next one judges
             judges = list(dict.fromkeys([*listeners, *([first] if first else [])]))
         except Exception as e:  # noqa: BLE001
-            listeners, judges = [], []
+            # the list of models failed: the configured ones may still answer
+            listeners = judges = [m.strip() for m in s.call_verify_models.split(",") if m.strip()]
             log.warning("call %s: no AI models for the check (%s)", cid, getattr(e, "message", e))
         lock = asyncio.Lock()
 
         async def one(field: str, value: str, times: list[float]) -> None:
-            spans = call_verify.clip_spans(turns, times)
+            ranges = [(float(n["start"]), float(n["end"])) for n in numbers if n.get("kind") == "phone" and n.get("digits")
+                      and n.get("start") is not None and n.get("end") is not None] if field == "number" else []
+            spans = call_verify.clip_spans(turns, times, ranges)
             try:
                 if not spans:
                     raise RuntimeError("no moment in the recording")
@@ -316,18 +376,31 @@ async def _verify(cid: int) -> None:
             async with lock:  # each field shows on the website as soon as it is done
                 result["fields"][field] = r
                 result["done"] += 1
-                await asyncio.to_thread(_save_verify, cid, result)
+                # a value heard differently is corrected at once, not when the slowest field is done
+                await asyncio.to_thread(_save_verify, cid, result, {field: r["value"]} if r.get("corrected_from") is not None else None)
+                if field == "number":
+                    await asyncio.to_thread(_save_number_check, cid, call_verify.number_heard(r))
 
         await asyncio.gather(*(one(f, v, t) for f, (v, t) in todo.items()))  # all fields at once
         result["status"] = "done"
-        fixed = {f: r["value"] for f, r in result["fields"].items() if r.get("corrected_from")}
-        await asyncio.to_thread(_save_verify, cid, result, fixed)
+        await asyncio.to_thread(_save_verify, cid, result)
         log.info("call %s checked by ear: %s", cid,
                  ", ".join(f"{k} {v.get('percent')}%" for k, v in result["fields"].items()))
     except Exception:  # noqa: BLE001
         log.exception("call %s: check by ear failed", cid)
+        await asyncio.to_thread(_end_verify, cid)
     finally:
         _verifying.discard(cid)
+
+
+def _end_verify(cid: int) -> None:
+    """A check that broke off is not left "running" forever."""
+    with SessionLocal() as db:
+        c = db.get(CallNote, cid)
+        v = (c.note or {}).get("verify") if c is not None else None
+        if v and v.get("status") == "running":
+            c.note = {**c.note, "verify": {**v, "status": "done"}}
+            db.commit()
 
 
 def _apply(c: CallNote, body: CallIn) -> None:
@@ -362,7 +435,7 @@ async def create_call(body: CallIn, background: BackgroundTasks, x_agent_token: 
             raise ApiError(500, "db_not_updated", "The call_notes table is missing: close SmenX and start it again (it updates the database), or run setup.ps1")
         raise
     if not body.live and not body.audio_follows:
-        background.add_task(_summarize, cid)
+        background.add_task(_note_and_verify, cid)
     return {"id": cid, "status": "live" if body.live else "pending"}
 
 
@@ -383,7 +456,7 @@ async def update_call(cid: int, body: CallIn, background: BackgroundTasks, x_age
 
     await asyncio.to_thread(save)
     if not body.live and not body.audio_follows:  # with audio_follows the note waits for the recording
-        background.add_task(_summarize, cid)
+        background.add_task(_note_and_verify, cid)
     return {"id": cid, "status": "live" if body.live else "pending"}
 
 
@@ -445,10 +518,10 @@ def _finish_stale(db: Session, background: BackgroundTasks) -> None:
             background.add_task(_refine_and_summarize, c.id)
     # finished calls still waiting for their recording (the agent was closed before sending it): note them anyway
     note_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=NOTE_WAIT_S)
-    waiting = db.scalars(select(CallNote).where(CallNote.status == "pending", CallNote.note.is_(None))).all()
+    waiting = db.scalars(select(CallNote).where(CallNote.status == "pending")).all()
     for c in waiting:
         last = c.ended_at or c.started_at
-        if c.id not in _refining and c.error_message is None and (last is None or last < note_cutoff):
+        if c.id not in _refining and c.id not in _noting and c.error_message is None and (last is None or last < note_cutoff):
             background.add_task(_refine_and_summarize, c.id)
 
 
@@ -469,6 +542,8 @@ def get_call(cid: int, background: BackgroundTasks, db: Session = Depends(get_db
     c = db.get(CallNote, cid)
     if c is None:
         raise ApiError(404, "not_found", "Call not found")
+    if ((c.note or {}).get("verify") or {}).get("status") == "running" and cid not in _verifying and c.status == "done":
+        background.add_task(_verify, cid)  # the backend was closed in the middle of this check: do it again
     return {"call": _out(c)}
 
 
@@ -571,14 +646,18 @@ async def verify_again(cid: int, background: BackgroundTasks):
 
 
 @router.post("/calls/{cid}/summarize")
-async def resummarize(cid: int, body: SummarizeIn):
+async def resummarize(cid: int, body: SummarizeIn, background: BackgroundTasks):
+    """"Try again": writes the note and checks it by ear in the background; the page shows "pending" meanwhile."""
     with SessionLocal() as db:
-        if db.get(CallNote, cid) is None:
+        c = db.get(CallNote, cid)
+        if c is None:
             raise ApiError(404, "not_found", "Call not found")
-    await _summarize(cid, body.model)
-    await _verify(cid)
-    with SessionLocal() as db:
-        return {"call": _out(db.get(CallNote, cid))}
+        if c.status != "live" and cid not in _noting and cid not in _refining:
+            _noting.add(cid)
+            c.status, c.error_message = "pending", None
+            db.commit()
+            background.add_task(_note_and_verify, cid, body.model)
+        return {"call": _out(c)}
 
 
 @router.delete("/calls/{cid}")

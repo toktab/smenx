@@ -291,6 +291,7 @@
   "calls.numbers.play": "Play this moment",
   "calls.numbers.stop": "Stop",
   "calls.numbers.heard": "AI heard",
+  "calls.numbers.aiCheck": "After the call: {number} (heard {agree} of {listens} times)",
   "calls.numbers.notUnderstood": "not understood",
   "calls.numbers.words": "Words heard",
   "calls.numbers.status.ok": "Digit count fits",
